@@ -14,7 +14,12 @@ It is still young. Please [report what you find](../../issues).
 
 - **Paint** a tile on a hex, or drag to paint a run of them. Paint over a tile
   to swap it.
-- **Erase** tiles, or hold **Alt** while painting.
+- **Draw roads and rivers** in separate overlay layers over your terrain tiles
+  (rivers below roads so roads cross rivers cleanly). Drag hex to hex to
+  auto-connect straights, bends and junctions, click a placed hex to cycle
+  alternate styles (such as dead-ends, deltas or lakes), and **Alt** or
+  right-click to erase just that layer.
+- **Erase** tiles (and any roads or rivers on them), or hold **Alt** while painting.
 - **Scale** the tiles to fit your art, per hex or for every tile at once.
 - **Fog of war and reveal**: cover the map in fog and uncover it hex by hex.
   **Alt** hides a hex again. The clouds are your own images, or plain
@@ -83,11 +88,30 @@ give it your own.
 Adding, changing or removing an image in the folder updates the map's fog
 straight away.
 
+## Roads and rivers
+
+Like tiles and fog, the plugin ships no road or river art; until you choose
+folders of transparent hex overlay PNGs or WebPs, it draws clean built-in
+roads and rivers.
+
+1. Put your road overlays in a `roads` subfolder inside your tile folder (or
+   any folder in your vault) and your river overlays in a `rivers` subfolder.
+2. Pick **Draw roads** or **Draw rivers** on the toolbar, then drag across
+   adjacent hexes. Each hex matches its connected edges automatically, and
+   clicking an existing road or river hex cycles alternate variants for those
+   edges.
+3. Open the toolbar's **Road & river overlays** button (the layers icon beside
+   Road and River) to pick a folder, inspect or override which image is linked
+   to each of the 12 predefined path shapes (with 60° rotate and flip controls
+   for packs that only ship one orientation per shape), and set the overlay
+   scale (**Match tile**, **Auto-fit**, or custom). You can also set the
+   default folders in **Settings → Hex Tiles for Atlas**.
+
 ## What it reads and writes
 
-- It reads the image files in the tile folder and the fog folder you choose.
-- It keeps your tiles, fog and toolbar settings in the plugin's own
-  `data.json`, inside `.obsidian/plugins/hex-tiles-for-atlas/`. It does not
+- It reads the image files in the tile, road, river and fog folders you choose.
+- It keeps your tiles, roads, rivers, fog and toolbar settings in the plugin's
+  own `data.json`, inside `.obsidian/plugins/hex-tiles-for-atlas/`. It does not
   change your scene files.
 - It makes no network requests.
 

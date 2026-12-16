@@ -14,12 +14,29 @@ import {
   axialToPixel,
   fogVariantIndex,
   hexCellExtent,
+  hexLayerZIndex,
   hexTileSpriteSize,
   hexTileZIndex,
   hexVertices,
 } from './hexGeometry';
-import { sceneLevelKey, type HexTileStore } from './tileStore';
-import type { AxialCoord, HexLayout, HexTile } from './types';
+import {
+  analyzePathPack,
+  buildPathRecipes,
+  canvasToAlphaBitmap,
+  compositePathRecipe,
+  drawBuiltInPath,
+  listPathImages,
+  PATH_SHAPES,
+  resolvePathFolder,
+  type PathRecipe,
+} from './pathAssets';
+import {
+  DEFAULT_RIVER_FOLDER,
+  DEFAULT_ROAD_FOLDER,
+  sceneLevelKey,
+  type HexTileStore,
+} from './tileStore';
+import type { AxialCoord, HexLayout, HexOrientation, HexPathCell, HexTile, PathKind, PathShapeId } from './types';
 
 /** Sits above mapImage (-2) and liquids (-1), below drawings (-0.5), grid, tokens, lighting & fog. */
 const HEX_TILES_Z_INDEX = -0.6;
@@ -28,7 +45,56 @@ const HEX_FOG_Z_INDEX = 86;
 /** Hover outline for the brush: above lighting (90), below selection/fog. */
 const HEX_TILE_PREVIEW_Z_INDEX = 92.5;
 
-export type HoverKind = 'paint' | 'erase' | 'reveal' | 'hide';
+export type HoverKind = 'paint' | 'road' | 'river' | 'erase' | 'reveal' | 'hide';
+
+export interface PathShapeAutoSummary {
+  /** First piece's vault image path for this shape's canonical mask (if matched by folder images). */
+  readonly imagePath: string | null;
+  /** True when the canonical mask is fulfilled by a 2+ piece composite rather than one tile. */
+  readonly composite: boolean;
+  /** Number of variants available for this canonical mask. */
+  readonly variantCount: number;
+}
+
+export interface PathBankSummary {
+  readonly ready: boolean;
+  readonly usingBuiltIn: boolean;
+  readonly coveredMasks: number;
+  readonly autoScale: number | null;
+  readonly assetOrientation: HexOrientation | null;
+  readonly byShape: Partial<Record<PathShapeId, PathShapeAutoSummary>>;
+}
+
+interface PathRenderBank {
+  source: string | null;
+  loadingSource: string | null;
+  orientation: HexOrientation | null;
+  assetOrientation: HexOrientation | null;
+  autoScale: number | null;
+  usingBuiltIn: boolean;
+  canvases: Map<string, HTMLCanvasElement>;
+  recipes: Map<number, readonly PathRecipe[]>;
+  /** Masks explicitly covered by user-pinned bindings (no ±30° folder orientation shift applied). */
+  pinnedMasks: Set<number>;
+  textures: Map<string, PixiTexture>;
+  sprites: Map<string, { sprite: PixiSprite; texKey: string }>;
+}
+
+function createPathBank(): PathRenderBank {
+  return {
+    source: null,
+    loadingSource: null,
+    orientation: null,
+    assetOrientation: null,
+    autoScale: null,
+    usingBuiltIn: true,
+    canvases: new Map(),
+    recipes: new Map(),
+    pinnedMasks: new Set(),
+    textures: new Map(),
+    sprites: new Map(),
+  };
+}
 
 /**
  * Renders persisted hex terrain tiles and optional hex-crawl cloud Fog of War onto an
@@ -42,6 +108,10 @@ export class HexTileLayer {
   private previewKey: string | null = null;
   private readonly sprites = new Map<string, { sprite: PixiSprite; imagePath: string }>();
   private readonly fogSprites = new Map<string, { sprite: PixiSprite; variant: number }>();
+  private readonly pathBanks: Record<PathKind, PathRenderBank> = {
+    river: createPathBank(),
+    road: createPathBank(),
+  };
   private readonly textures = new Map<string, PixiTexture>();
   private readonly loading = new Set<string>();
   /** One texture per fog variant; empty until `fogSource`'s images are decoded. */
@@ -51,6 +121,7 @@ export class HexTileLayer {
   private fogLoadingSource: string | null = null;
   private hovered: { hex: AxialCoord; kind: HoverKind } | null = null;
   private destroyed = false;
+  private readonly bankListeners = new Set<() => void>();
   private readonly unsubs: Array<() => void> = [];
 
   constructor(
@@ -131,6 +202,8 @@ export class HexTileLayer {
     const snap = this.handle.readState();
     if (!snap.mapPath || !snap.layout || snap.isMapLoading) {
       this.clearSprites();
+      this.clearPathSprites('river');
+      this.clearPathSprites('road');
       this.clearFogSprites();
       return;
     }
@@ -139,7 +212,8 @@ export class HexTileLayer {
     if (!kit || !this.container || !this.fogContainer) return;
 
     const scopeKey = sceneLevelKey(snap.mapPath, snap.viewedLevel);
-    const tiles = this.store.getTiles(scopeKey);
+    const tileRecord = this.store.getTileRecord(scopeKey);
+    const tiles = Object.values(tileRecord);
     const wanted = new Set<string>();
 
     for (const tile of tiles) {
@@ -153,6 +227,11 @@ export class HexTileLayer {
       entry.sprite.destroy();
       this.sprites.delete(id);
     }
+
+    // Rivers sit over terrain (sublayer 1); roads sit over rivers (sublayer 2).
+    this.syncPaths('river', scopeKey, tileRecord, snap.layout, kit);
+    this.syncPaths('road', scopeKey, tileRecord, snap.layout, kit);
+
     this.container.sortChildren?.();
 
     this.syncFog(scopeKey, tiles, snap.layout, kit, snap.isGMView && !snap.isPlayerView);
@@ -228,6 +307,327 @@ export class HexTileLayer {
     this.sync();
   }
 
+  /** Forgets cached road or river textures, so the next sync reclassifies the folder. */
+  reloadPaths(kind: PathKind): void {
+    this.pathBanks[kind].source = null;
+    this.sync();
+  }
+
+  /** Subscribes to road/river asset-bank classification updates (for live toolbar previews). */
+  onPathBankUpdate(listener: () => void): () => void {
+    this.bankListeners.add(listener);
+    return () => this.bankListeners.delete(listener);
+  }
+
+  private notifyBankListeners(): void {
+    for (const listener of this.bankListeners) listener();
+  }
+
+  /** Preloads the road or river folder & bound assets ahead of the first drag stroke. */
+  preloadPaths(kind: PathKind): void {
+    if (this.destroyed) return;
+    const snap = this.handle.readState();
+    const orientation: HexOrientation = snap.layout?.orientation ?? 'flat';
+    const resolved = this.resolvePathBankSource(kind, orientation);
+    const bank = this.pathBanks[kind];
+    if (bank.source !== resolved.source) {
+      this.ensurePathBank(kind, orientation, resolved.source, resolved.folderPaths, resolved.boundPaths);
+    }
+  }
+
+  /** Number of visual variants available for `(kind, mask)` in the currently loaded asset bank. */
+  getPathVariantCount(kind: PathKind, mask: number): number {
+    const bank = this.pathBanks[kind];
+    if (bank.usingBuiltIn) return 1;
+    return Math.max(1, bank.recipes.get(mask & 63)?.length ?? 1);
+  }
+
+  /** Snapshot of the currently classified folder & auto-matched shapes for the toolbar UI. */
+  getPathBankSummary(kind: PathKind): PathBankSummary {
+    const bank = this.pathBanks[kind];
+    const byShape: Partial<Record<PathShapeId, PathShapeAutoSummary>> = {};
+    for (const shape of PATH_SHAPES) {
+      const variants = bank.recipes.get(shape.canonicalMask);
+      if (!variants || variants.length === 0) {
+        byShape[shape.id] = { imagePath: null, composite: false, variantCount: 0 };
+      } else {
+        const first = variants[0]!;
+        byShape[shape.id] = {
+          imagePath: first[0]?.id ?? null,
+          composite: first.length > 1,
+          variantCount: variants.length,
+        };
+      }
+    }
+    return {
+      ready: bank.source !== null && bank.loadingSource === null,
+      usingBuiltIn: bank.usingBuiltIn,
+      coveredMasks: bank.recipes.size,
+      autoScale: bank.autoScale,
+      assetOrientation: bank.assetOrientation,
+      byShape,
+    };
+  }
+
+  private resolvePathBankSource(
+    kind: PathKind,
+    orientation: HexOrientation,
+  ): { folder: string; folderPaths: string[]; boundPaths: string[]; source: string } {
+    const prefs = this.store.getPreferences();
+    const configured = kind === 'road' ? prefs.roadFolder : prefs.riverFolder;
+    const defaultFolder = kind === 'road' ? DEFAULT_ROAD_FOLDER : DEFAULT_RIVER_FOLDER;
+    const folder = resolvePathFolder(this.app, configured, defaultFolder, prefs.folder, kind);
+    const folderPaths = listPathImages(this.app, folder);
+    const mappings = this.store.getPathMappings(kind);
+    const boundEntries = Object.entries(mappings)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([shapeId, b]) => `${shapeId}=${b?.imagePath ?? ''}:${b?.rotation ?? 0}:${b?.flipX === true ? 1 : 0}`);
+    const boundPaths = Array.from(
+      new Set(
+        Object.values(mappings)
+          .map((b) => b?.imagePath ?? '')
+          .filter((p) => p.trim() !== ''),
+      ),
+    );
+    const source = `${orientation}\n${folder}\n${folderPaths.join('\n')}\n--bindings--\n${boundEntries.join('\n')}`;
+    return { folder, folderPaths, boundPaths, source };
+  }
+
+  private syncPaths(
+    kind: PathKind,
+    scopeKey: string,
+    tileRecord: Readonly<Record<string, HexTile>>,
+    layout: HexLayout,
+    kit: PixiKit,
+  ): void {
+    if (!this.container) return;
+    const cells = this.store.getPaths(scopeKey, kind);
+    if (cells.length === 0) {
+      this.clearPathSprites(kind);
+      return;
+    }
+
+    const bank = this.pathBanks[kind];
+    const resolved = this.resolvePathBankSource(kind, layout.orientation);
+    if (bank.source !== resolved.source) {
+      this.ensurePathBank(kind, layout.orientation, resolved.source, resolved.folderPaths, resolved.boundPaths);
+      if (bank.source === null) return;
+    }
+
+    const sublayer: 1 | 2 = kind === 'river' ? 1 : 2;
+    const fallbackScale = this.store.getPreferences().scale;
+    const scaleMode = this.store.getPathScaleMode(kind);
+    const wanted = new Set<string>();
+
+    for (const cell of cells) {
+      const key = axialKey(cell);
+      const texInfo = this.getOrBuildPathTexture(kind, bank, cell, layout.orientation, kit);
+      if (!texInfo) continue;
+
+      wanted.add(key);
+      let entry = bank.sprites.get(key);
+      if (!entry) {
+        const sprite = new kit.Sprite(texInfo.texture);
+        sprite.anchor.set(0.5, 0.5);
+        entry = { sprite, texKey: texInfo.texKey };
+        bank.sprites.set(key, entry);
+        this.container.addChild(sprite);
+      } else if (entry.texKey !== texInfo.texKey) {
+        entry.sprite.texture = texInfo.texture;
+        entry.texKey = texInfo.texKey;
+      }
+
+      const center = axialToPixel(layout, cell);
+      let renderScale: number;
+      if (texInfo.isBuiltIn) {
+        renderScale = 1;
+      } else if (typeof scaleMode === 'number') {
+        renderScale = scaleMode;
+      } else if (scaleMode === 'auto' && bank.autoScale !== null) {
+        renderScale = bank.autoScale;
+      } else {
+        renderScale = tileRecord[key]?.scale ?? fallbackScale;
+      }
+      const dims = hexTileSpriteSize(layout, texInfo.texture.width, texInfo.texture.height, renderScale);
+      entry.sprite.position.set(center.x, center.y);
+      entry.sprite.width = dims.width;
+      entry.sprite.height = dims.height;
+      entry.sprite.zIndex = hexLayerZIndex(center, sublayer);
+    }
+
+    for (const [key, entry] of bank.sprites) {
+      if (wanted.has(key)) continue;
+      this.container.removeChild(entry.sprite);
+      entry.sprite.destroy();
+      bank.sprites.delete(key);
+    }
+  }
+
+  private ensurePathBank(
+    kind: PathKind,
+    orientation: HexOrientation,
+    source: string,
+    folderPaths: readonly string[],
+    boundPaths: readonly string[],
+  ): void {
+    const bank = this.pathBanks[kind];
+    if (bank.loadingSource === source) return;
+
+    const allPaths = Array.from(new Set([...folderPaths, ...boundPaths]));
+    const folderSet = new Set(folderPaths);
+
+    // Fast path: neither folder images nor manual bindings exist -> use built-in drawn paths synchronously.
+    if (allPaths.length === 0) {
+      this.resetPathBankTextures(kind);
+      bank.canvases.clear();
+      bank.recipes.clear();
+      bank.pinnedMasks.clear();
+      bank.usingBuiltIn = true;
+      bank.orientation = orientation;
+      bank.assetOrientation = orientation;
+      bank.autoScale = null;
+      bank.source = source;
+      return;
+    }
+
+    bank.loadingSource = source;
+    void Promise.all(
+      allPaths.map((path) =>
+        decodeVaultImageToCanvas(this.app, path)
+          .then((canvas) => (canvas ? { path, canvas } : null))
+          .catch(() => null),
+      ),
+    )
+      .then((decoded) => {
+        if (this.destroyed || bank.loadingSource !== source) return;
+        // Done loading before the sync and listeners below run, so the toolbar sees `ready`.
+        bank.loadingSource = null;
+        const valid = decoded.filter(
+          (item): item is { path: string; canvas: HTMLCanvasElement } => item !== null,
+        );
+
+        this.resetPathBankTextures(kind);
+        bank.canvases.clear();
+        bank.recipes.clear();
+        bank.pinnedMasks.clear();
+        bank.orientation = orientation;
+        bank.assetOrientation = orientation;
+        bank.autoScale = null;
+
+        if (valid.length === 0) {
+          bank.usingBuiltIn = true;
+          bank.source = source;
+          this.sync();
+          this.notifyBankListeners();
+          return;
+        }
+
+        const folderBitmaps: Array<{ id: string; bitmap: NonNullable<ReturnType<typeof canvasToAlphaBitmap>> }> = [];
+        for (const item of valid) {
+          bank.canvases.set(item.path, item.canvas);
+          if (folderSet.has(item.path)) {
+            const bitmap = canvasToAlphaBitmap(item.canvas);
+            if (bitmap) folderBitmaps.push({ id: item.path, bitmap });
+          }
+        }
+
+        const analysis = analyzePathPack(folderBitmaps, orientation);
+        bank.assetOrientation = analysis.assetOrientation;
+        bank.autoScale = analysis.autoScale;
+
+        const entries = Array.from(analysis.masks.entries())
+          .filter(([, mask]) => mask > 0)
+          .map(([id, mask]) => ({ id, mask }));
+
+        const mappings = this.store.getPathMappings(kind);
+        const validMappings: typeof mappings = {};
+        for (const shape of PATH_SHAPES) {
+          const b = mappings[shape.id];
+          if (b && bank.canvases.has(b.imagePath)) {
+            (validMappings as Record<string, typeof b>)[shape.id] = b;
+          }
+        }
+
+        // Track which masks come directly from user-pinned bindings (aligned to grid orientation already).
+        const pinnedRecipes = buildPathRecipes([], orientation, validMappings);
+        for (const [mask, list] of pinnedRecipes) {
+          if (list[0]?.length === 1) bank.pinnedMasks.add(mask);
+        }
+
+        // Folder pieces are mirrored in the artwork's own frame, then turned onto the grid.
+        const recipes = buildPathRecipes(entries, analysis.assetOrientation, validMappings, orientation);
+        if (recipes.size === 0) {
+          bank.usingBuiltIn = true;
+        } else {
+          bank.usingBuiltIn = false;
+          for (const [mask, list] of recipes) bank.recipes.set(mask, list);
+        }
+
+        bank.source = source;
+        this.sync();
+        this.notifyBankListeners();
+      })
+      .catch((err: unknown) => {
+        console.warn(`[hex-tiles-for-atlas] Failed to load ${kind} images:`, err);
+      })
+      .finally(() => {
+        if (bank.loadingSource === source) bank.loadingSource = null;
+      });
+  }
+
+  private getOrBuildPathTexture(
+    kind: PathKind,
+    bank: PathRenderBank,
+    cell: HexPathCell,
+    orientation: HexOrientation,
+    kit: PixiKit,
+  ): { texture: PixiTexture; texKey: string; isBuiltIn: boolean } | null {
+    const mask = cell.mask & 63;
+    if (mask === 0) return null;
+
+    if (bank.usingBuiltIn) {
+      const texKey = `builtin:${orientation}:${mask}`;
+      let texture = bank.textures.get(texKey);
+      if (!texture) {
+        const canvas = drawBuiltInPath(kind, mask, orientation);
+        if (!canvas) return null;
+        texture = kit.textureFromCanvas(canvas);
+        bank.textures.set(texKey, texture);
+      }
+      return { texture, texKey, isBuiltIn: true };
+    }
+
+    const variants = bank.recipes.get(mask);
+    if (!variants || variants.length === 0) {
+      const texKey = `builtin:${orientation}:${mask}`;
+      let texture = bank.textures.get(texKey);
+      if (!texture) {
+        const canvas = drawBuiltInPath(kind, mask, orientation);
+        if (!canvas) return null;
+        texture = kit.textureFromCanvas(canvas);
+        bank.textures.set(texKey, texture);
+      }
+      return { texture, texKey, isBuiltIn: true };
+    }
+
+    const variantIdx = ((cell.variant % variants.length) + variants.length) % variants.length;
+    const needsShift = !bank.pinnedMasks.has(mask)
+      && bank.assetOrientation !== null
+      && bank.assetOrientation !== orientation;
+    const extraAngleRad = needsShift
+      ? (bank.assetOrientation === 'flat' ? -Math.PI / 6 : Math.PI / 6)
+      : 0;
+    const texKey = `${mask}:${variantIdx}:${needsShift ? 's' : 'n'}`;
+    let texture = bank.textures.get(texKey);
+    if (!texture) {
+      const canvas = compositePathRecipe(variants[variantIdx]!, bank.canvases, extraAngleRad);
+      if (!canvas) return null;
+      texture = kit.textureFromCanvas(canvas);
+      bank.textures.set(texKey, texture);
+    }
+    return { texture, texKey, isBuiltIn: false };
+  }
+
   /**
    * Decodes the fog folder's images into textures, one variant each, or draws
    * the built-in clouds when the folder has none (or none decode).
@@ -282,7 +682,7 @@ export class HexTileLayer {
     entry.sprite.position.set(center.x, center.y);
     entry.sprite.width = dims.width;
     entry.sprite.height = dims.height;
-    entry.sprite.zIndex = hexTileZIndex(center);
+    entry.sprite.zIndex = hexLayerZIndex(center, 0);
   }
 
   private ensureTexture(imagePath: string, kit: PixiKit): void {
@@ -374,6 +774,8 @@ export class HexTileLayer {
     const accent = getComputedStyle(activeDocument.body).getPropertyValue('--interactive-accent').trim() || '#7c3aed';
     const colors: Record<HoverKind, { stroke: string; fill: string }> = {
       paint: { stroke: accent, fill: 'rgba(124, 58, 237, 0.18)' },
+      road: { stroke: '#d97706', fill: 'rgba(217, 119, 6, 0.22)' },
+      river: { stroke: '#0ea5e9', fill: 'rgba(14, 165, 233, 0.22)' },
       erase: { stroke: '#ef4444', fill: 'rgba(239, 68, 68, 0.24)' },
       reveal: { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.22)' },
       hide: { stroke: '#f59e0b', fill: 'rgba(245, 158, 11, 0.24)' },
@@ -396,6 +798,23 @@ export class HexTileLayer {
     this.sprites.clear();
   }
 
+  private clearPathSprites(kind: PathKind): void {
+    const bank = this.pathBanks[kind];
+    if (!this.container) return;
+    for (const entry of bank.sprites.values()) {
+      this.container.removeChild(entry.sprite);
+      entry.sprite.destroy();
+    }
+    bank.sprites.clear();
+  }
+
+  private resetPathBankTextures(kind: PathKind): void {
+    this.clearPathSprites(kind);
+    const bank = this.pathBanks[kind];
+    for (const tex of bank.textures.values()) tex.destroy(true);
+    bank.textures.clear();
+  }
+
   private clearFogSprites(): void {
     if (!this.fogContainer) return;
     for (const entry of this.fogSprites.values()) {
@@ -409,7 +828,14 @@ export class HexTileLayer {
     this.destroyed = true;
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+    this.bankListeners.clear();
     this.clearSprites();
+    this.resetPathBankTextures('river');
+    this.resetPathBankTextures('road');
+    this.pathBanks.river.canvases.clear();
+    this.pathBanks.river.recipes.clear();
+    this.pathBanks.road.canvases.clear();
+    this.pathBanks.road.recipes.clear();
     this.clearFogSprites();
 
     if (this.previewSprite) {

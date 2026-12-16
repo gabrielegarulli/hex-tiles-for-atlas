@@ -1,6 +1,14 @@
 import { PluginSettingTab, TFolder, type App, type Plugin, type SettingDefinitionItem } from 'obsidian';
 import { listFogImages } from './fogAssets';
-import { DEFAULT_FOG_FOLDER, DEFAULT_FOG_SCALE, FOG_SCALE_RANGE, type HexTileStore } from './tileStore';
+import { listPathImages, resolvePathFolder } from './pathAssets';
+import {
+  DEFAULT_FOG_FOLDER,
+  DEFAULT_FOG_SCALE,
+  DEFAULT_RIVER_FOLDER,
+  DEFAULT_ROAD_FOLDER,
+  FOG_SCALE_RANGE,
+  type HexTileStore,
+} from './tileStore';
 
 /** Every folder in the vault, sorted, for the fog folder dropdown. */
 function vaultFolders(app: App): string[] {
@@ -37,6 +45,26 @@ export class HexTilesSettingTab extends PluginSettingTab {
       : found > 0
         ? `${found} fog image${found === 1 ? '' : 's'} found in ${current}.`
         : `No images in ${current} yet, so the built-in clouds are used.`;
+
+    const roadEffective = resolvePathFolder(this.app, prefs.roadFolder, DEFAULT_ROAD_FOLDER, prefs.folder, 'road');
+    const roadCount = listPathImages(this.app, roadEffective).length;
+    const roadLinkCount = Object.keys(this.store.getPathMappings('road')).length;
+    const roadLinkNote = roadLinkCount > 0 ? ` ${roadLinkCount} predefined shape${roadLinkCount === 1 ? '' : 's'} linked manually.` : '';
+    const roadStatus = !prefs.roadFolder
+      ? `Using built-in drawn roads.${roadLinkNote} Choose a folder above or link shapes from the toolbar's Road & river overlays button.`
+      : roadCount > 0
+        ? `${roadCount} road image${roadCount === 1 ? '' : 's'} found in ${roadEffective}.${roadLinkNote}`
+        : `No images in ${prefs.roadFolder} yet, so built-in drawn roads are used.${roadLinkNote}`;
+
+    const riverEffective = resolvePathFolder(this.app, prefs.riverFolder, DEFAULT_RIVER_FOLDER, prefs.folder, 'river');
+    const riverCount = listPathImages(this.app, riverEffective).length;
+    const riverLinkCount = Object.keys(this.store.getPathMappings('river')).length;
+    const riverLinkNote = riverLinkCount > 0 ? ` ${riverLinkCount} predefined shape${riverLinkCount === 1 ? '' : 's'} linked manually.` : '';
+    const riverStatus = !prefs.riverFolder
+      ? `Using built-in drawn rivers.${riverLinkNote} Choose a folder above or link shapes from the toolbar's Road & river overlays button.`
+      : riverCount > 0
+        ? `${riverCount} river image${riverCount === 1 ? '' : 's'} found in ${riverEffective}.${riverLinkNote}`
+        : `No images in ${prefs.riverFolder} yet, so built-in drawn rivers are used.${riverLinkNote}`;
 
     return [
       {
@@ -87,6 +115,56 @@ export class HexTilesSettingTab extends PluginSettingTab {
                 );
             },
           },
+        ],
+      },
+      {
+        type: 'group',
+        heading: 'Roads and rivers',
+        items: [
+          {
+            name: 'Road image folder',
+            desc:
+              'Transparent hex road overlays, matched automatically to connected hex edges. '
+              + 'With no images, the plugin draws simple dirt paths.',
+            aliases: ['roads', 'paths'],
+            render: (setting) => {
+              setting.addDropdown((dropdown) => {
+                const folders = vaultFolders(this.app);
+                dropdown.addOption('', 'None: built-in roads');
+                for (const path of folders) dropdown.addOption(path, path);
+                const selected = prefs.roadFolder === '' ? '' : roadEffective;
+                if (selected && !folders.includes(selected)) dropdown.addOption(selected, `${selected} (missing)`);
+                dropdown.setValue(selected);
+                dropdown.onChange((value) => {
+                  this.store.setPreferences({ roadFolder: value });
+                  this.refresh();
+                });
+              });
+            },
+          },
+          { name: 'Road images found', desc: roadStatus, searchable: false },
+          {
+            name: 'River image folder',
+            desc:
+              'Transparent hex river overlays, rendered above terrain and under roads so roads can cross rivers. '
+              + 'With no images, the plugin draws simple rivers.',
+            aliases: ['rivers', 'water'],
+            render: (setting) => {
+              setting.addDropdown((dropdown) => {
+                const folders = vaultFolders(this.app);
+                dropdown.addOption('', 'None: built-in rivers');
+                for (const path of folders) dropdown.addOption(path, path);
+                const selected = prefs.riverFolder === '' ? '' : riverEffective;
+                if (selected && !folders.includes(selected)) dropdown.addOption(selected, `${selected} (missing)`);
+                dropdown.setValue(selected);
+                dropdown.onChange((value) => {
+                  this.store.setPreferences({ riverFolder: value });
+                  this.refresh();
+                });
+              });
+            },
+          },
+          { name: 'River images found', desc: riverStatus, searchable: false },
         ],
       },
     ];

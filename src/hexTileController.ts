@@ -1,25 +1,36 @@
 import type { AtlasViewHandle } from './atlasBridge';
-import { axialKey, hexNeighbors, pixelToAxial } from './hexGeometry';
+import { axialKey, hexLine, hexNeighbors, pixelToAxial } from './hexGeometry';
 import type { HexTileLayer, HoverKind } from './hexTileLayer';
 import { sceneLevelKey, type HexTileStore, type ScopeSnapshot } from './tileStore';
-import type { AxialCoord, ToolPreferences } from './types';
+import type { AxialCoord, PathKind, ToolPreferences } from './types';
 
 export interface ControllerStateSource {
   isActive(): boolean;
   getPrefs(): Readonly<ToolPreferences>;
 }
 
+type DragOperation = 'paint' | 'road' | 'river' | 'erase' | 'erase-road' | 'erase-river' | 'reveal' | 'hide';
+
+function hoverForOperation(op: DragOperation): HoverKind {
+  if (op === 'erase-road' || op === 'erase-river') return 'erase';
+  return op;
+}
+
 /**
- * Window-level capture pointer controller for painting, erasing, revealing, and hiding hex tiles.
+ * Window-level capture pointer controller for painting, drawing roads/rivers, erasing,
+ * revealing, and hiding hex tiles.
  * Listening on `window` in capture phase intercepts left-click drags before PIXI's EventSystem
  * on `canvas`, preventing Atlas's marquee selection box while keeping right-drag panning and
  * wheel zooming intact.
  */
 export class HexTileController {
   private dragging = false;
-  private dragAction: HoverKind = 'paint';
+  private dragOp: DragOperation = 'paint';
   private dragScopeKey: string | null = null;
   private dragBefore: ScopeSnapshot | null = null;
+  private dragStartHex: AxialCoord | null = null;
+  private lastPathHex: AxialCoord | null = null;
+  private pathMoved = false;
   private readonly visited = new Set<string>();
   private rightDownPos: { x: number; y: number } | null = null;
   private suppressNextContextMenu = false;
@@ -58,9 +69,11 @@ export class HexTileController {
     return this.handle.viewport.toWorld(e.clientX - rect.left, e.clientY - rect.top);
   }
 
-  private resolveAction(altKey: boolean): HoverKind {
+  private resolveOperation(altKey: boolean): DragOperation {
     const mode = this.state.getPrefs().mode;
     if (mode === 'reveal') return altKey ? 'hide' : 'reveal';
+    if (mode === 'road') return altKey ? 'erase-road' : 'road';
+    if (mode === 'river') return altKey ? 'erase-river' : 'river';
     if (mode === 'erase' || altKey) return 'erase';
     return 'paint';
   }
@@ -82,7 +95,8 @@ export class HexTileController {
     const snap = this.handle.readState();
     if (!snap.mapPath || !snap.layout || snap.isPlayerView || !snap.isGMView) return;
 
-    // Stationary right-click erases (or re-hides in reveal mode); right-drag still pans Atlas normally.
+    // Stationary right-click erases (only the active road/river layer in path mode, or re-hides in reveal mode);
+    // right-drag still pans Atlas normally.
     if (e.button === 2) {
       this.rightDownPos = { x: e.clientX, y: e.clientY };
       return;
@@ -90,25 +104,34 @@ export class HexTileController {
 
     if (e.button !== 0) return;
 
-    const action = this.resolveAction(e.altKey);
+    const op = this.resolveOperation(e.altKey);
     const prefs = this.state.getPrefs();
     const scopeKey = sceneLevelKey(snap.mapPath, snap.viewedLevel);
-    if (action === 'paint' && !prefs.imagePath) return;
-    if ((action === 'reveal' || action === 'hide') && !this.store.isFogEnabled(scopeKey)) return;
+    if (op === 'paint' && !prefs.imagePath) return;
+    if ((op === 'reveal' || op === 'hide') && !this.store.isFogEnabled(scopeKey)) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
 
     this.dragging = true;
-    this.dragAction = action;
+    this.dragOp = op;
     this.dragScopeKey = scopeKey;
     this.dragBefore = this.store.snapshot(scopeKey);
     this.visited.clear();
     this.handle.viewport.plugins?.pause('drag');
 
     const hex = pixelToAxial(snap.layout, this.worldPoint(e));
-    this.applyHex(hex);
-    this.layer.setHover(hex, action);
+    if (op === 'road' || op === 'river') {
+      this.dragStartHex = hex;
+      this.lastPathHex = hex;
+      this.pathMoved = false;
+    } else {
+      this.dragStartHex = null;
+      this.lastPathHex = null;
+      this.pathMoved = false;
+      this.applyHex(hex);
+    }
+    this.layer.setHover(hex, hoverForOperation(op));
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -123,14 +146,18 @@ export class HexTileController {
       return;
     }
 
-    const action = this.dragging ? this.dragAction : this.resolveAction(e.altKey);
+    const op = this.dragging ? this.dragOp : this.resolveOperation(e.altKey);
     const hex = pixelToAxial(snap.layout, this.worldPoint(e));
-    this.layer.setHover(hex, action);
+    this.layer.setHover(hex, hoverForOperation(op));
 
     if (this.dragging) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      this.applyHex(hex);
+      if (this.dragOp === 'road' || this.dragOp === 'river') {
+        this.extendPathTo(this.dragOp, hex);
+      } else {
+        this.applyHex(hex);
+      }
     }
   }
 
@@ -143,8 +170,11 @@ export class HexTileController {
         if (snap.mapPath && snap.layout && !snap.isPlayerView && snap.isGMView) {
           const scopeKey = sceneLevelKey(snap.mapPath, snap.viewedLevel);
           const hex = pixelToAxial(snap.layout, this.worldPoint(e));
-          if (this.state.getPrefs().mode === 'reveal') {
+          const mode = this.state.getPrefs().mode;
+          if (mode === 'reveal') {
             if (this.store.isFogEnabled(scopeKey)) this.store.hideHexes(scopeKey, [hex]);
+          } else if (mode === 'road' || mode === 'river') {
+            this.store.removePaths(scopeKey, mode, [hex]);
           } else {
             this.store.removeTiles(scopeKey, [hex]);
           }
@@ -159,22 +189,57 @@ export class HexTileController {
     this.finishDrag();
   }
 
+  private extendPathTo(kind: PathKind, hex: AxialCoord): void {
+    if (!this.dragScopeKey || !this.lastPathHex) return;
+    if (hex.q === this.lastPathHex.q && hex.r === this.lastPathHex.r) return;
+    const steps = hexLine(this.lastPathHex, hex);
+    for (let i = 0; i < steps.length - 1; i++) {
+      this.store.connectPathEdgeLive(this.dragScopeKey, kind, steps[i]!, steps[i + 1]!);
+    }
+    this.lastPathHex = hex;
+    this.pathMoved = true;
+  }
+
+  private handlePathClick(scopeKey: string, kind: PathKind, hex: AxialCoord): void {
+    const record = this.store.getPathRecord(scopeKey, kind);
+    const existing = record[axialKey(hex)];
+    if (existing) {
+      const variantCount = this.layer.getPathVariantCount(kind, existing.mask);
+      this.store.cyclePathVariant(scopeKey, kind, hex, variantCount);
+      return;
+    }
+
+    // Clicking an empty hex adjacent to exactly one existing road/river hex extends it by one step.
+    const adjacent = hexNeighbors(hex).filter((n) => axialKey(n) in record);
+    if (adjacent.length === 1) {
+      this.store.connectPathEdge(scopeKey, kind, adjacent[0]!, hex);
+    }
+  }
+
   private applyHex(hex: AxialCoord): void {
     if (!this.dragScopeKey) return;
     const key = axialKey(hex);
     if (this.visited.has(key)) return;
     this.visited.add(key);
 
-    if (this.dragAction === 'erase') {
+    if (this.dragOp === 'erase') {
       this.store.removeTilesLive(this.dragScopeKey, [hex]);
       return;
     }
-    if (this.dragAction === 'reveal') {
+    if (this.dragOp === 'erase-road') {
+      this.store.removePathsLive(this.dragScopeKey, 'road', [hex]);
+      return;
+    }
+    if (this.dragOp === 'erase-river') {
+      this.store.removePathsLive(this.dragScopeKey, 'river', [hex]);
+      return;
+    }
+    if (this.dragOp === 'reveal') {
       const targets = this.store.getPreferences().revealRing ? [hex, ...hexNeighbors(hex)] : [hex];
       this.store.revealHexesLive(this.dragScopeKey, targets);
       return;
     }
-    if (this.dragAction === 'hide') {
+    if (this.dragOp === 'hide') {
       this.store.hideHexesLive(this.dragScopeKey, [hex]);
       return;
     }
@@ -184,13 +249,23 @@ export class HexTileController {
   }
 
   private finishDrag(): void {
+    const op = this.dragOp;
     const scopeKey = this.dragScopeKey;
     const before = this.dragBefore;
+    const startHex = this.dragStartHex;
+    const moved = this.pathMoved;
     this.dragging = false;
     this.dragScopeKey = null;
     this.dragBefore = null;
+    this.dragStartHex = null;
+    this.lastPathHex = null;
+    this.pathMoved = false;
     this.visited.clear();
     this.handle.viewport.plugins?.resume('drag');
+    if (scopeKey && (op === 'road' || op === 'river') && !moved && startHex) {
+      this.handlePathClick(scopeKey, op, startHex);
+      return;
+    }
     if (scopeKey && before) {
       this.store.commitStroke(scopeKey, before);
     }

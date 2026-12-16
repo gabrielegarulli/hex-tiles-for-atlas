@@ -1,8 +1,10 @@
 import { setIcon, TFile, type App } from 'obsidian';
 import type { AtlasViewHandle } from './atlasBridge';
 import { clampScale, HEX_TILE_SCALE_RANGE, hexesInMapRect, SCALE_PRESETS } from './hexGeometry';
+import type { PathBankSummary } from './hexTileLayer';
+import { renderPathMappingPanel } from './pathMappingPanel';
 import { sceneLevelKey, type HexTileStore } from './tileStore';
-import type { ToolbarPosition, ToolPreferences } from './types';
+import type { PathKind, ToolbarPosition, ToolPreferences } from './types';
 
 const IMAGE_FILE_RE = /\.(png|webp|jpe?g|avif)$/i;
 const EDGE_MARGIN = 12;
@@ -31,7 +33,13 @@ function collectVaultFolders(app: App): { folders: string[]; byFolder: Map<strin
   return { folders, byFolder };
 }
 
-type PopoverKind = 'palette' | 'scale' | 'fog' | 'confirm-fill' | 'confirm-clear' | null;
+export interface PathLayerBridge {
+  readonly preloadPaths: (kind: PathKind) => void;
+  readonly getPathBankSummary: (kind: PathKind) => PathBankSummary;
+  readonly onPathBankUpdate: (listener: () => void) => () => void;
+}
+
+type PopoverKind = 'palette' | 'paths' | 'scale' | 'fog' | 'confirm-fill' | 'confirm-clear' | null;
 
 /**
  * Always-open, draggable Atlas-styled Hex Tiles toolbar with custom hover tooltips & popovers.
@@ -45,6 +53,7 @@ export class HexTileToolbar {
   private readonly resizeObserver: ResizeObserver;
   private active = false;
   private openPopover: PopoverKind = null;
+  private pathPopoverTab: PathKind = 'road';
   private searchQuery = '';
   private prefs: ToolPreferences;
   private position: ToolbarPosition | null;
@@ -75,6 +84,7 @@ export class HexTileToolbar {
     private readonly handle: AtlasViewHandle,
     private readonly store: HexTileStore,
     private readonly onActiveChanged: (active: boolean) => void,
+    private readonly pathBridge?: PathLayerBridge,
   ) {
     const saved = store.getPreferences();
     this.prefs = { mode: 'paint', folder: saved.folder, imagePath: null, scale: saved.scale };
@@ -122,6 +132,13 @@ export class HexTileToolbar {
       }),
       store.subscribe(() => this.refresh()),
     );
+    if (pathBridge) {
+      this.unsubs.push(
+        pathBridge.onPathBankUpdate(() => {
+          if (this.openPopover === 'paths') this.renderPopover();
+        }),
+      );
+    }
 
     this.ensureDefaultSelection();
     this.refresh();
@@ -379,6 +396,10 @@ export class HexTileToolbar {
       return;
     }
     this.prefs.mode = mode;
+    if (mode === 'road' || mode === 'river') {
+      this.pathPopoverTab = mode;
+      this.pathBridge?.preloadPaths(mode);
+    }
     if (this.active) this.refresh();
     else this.setActive(true);
   }
@@ -386,8 +407,12 @@ export class HexTileToolbar {
   private renderBar(hasHexGrid: boolean): void {
     const scopeKey = this.currentScopeKey();
     const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
+    const roads = scopeKey ? this.store.getPaths(scopeKey, 'road') : [];
+    const rivers = scopeKey ? this.store.getPaths(scopeKey, 'river') : [];
+    const totalPlaced = tiles.length + roads.length + rivers.length;
     const fogOn = scopeKey ? this.store.isFogEnabled(scopeKey) : false;
     const revealing = this.active && this.prefs.mode === 'reveal';
+    const pathMode: PathKind | null = this.prefs.mode === 'road' || this.prefs.mode === 'river' ? this.prefs.mode : null;
     const { byFolder } = collectVaultFolders(this.app);
     const selectedEntry = (byFolder.get(this.prefs.folder) ?? []).find((t) => t.path === this.prefs.imagePath) ?? null;
 
@@ -403,7 +428,7 @@ export class HexTileToolbar {
     grip.addEventListener('pointerdown', (e) => this.beginDrag(e));
     this.barEl.appendChild(grip);
 
-    // Paint / Erase / Fog & Reveal (single unified Cloud button in the 3rd slot)
+    // Paint / Road / River / Road & River overlays / Erase / Fog & Reveal
     const paintBtn = this.makeIconBtn(
       'paintbrush',
       'Paint hex tiles',
@@ -412,10 +437,43 @@ export class HexTileToolbar {
       !hasHexGrid,
       () => this.toggleMode('paint'),
     );
+    const roadBtn = this.makeIconBtn(
+      'route',
+      'Draw roads',
+      hasHexGrid ? 'Drag across hexes · click to cycle style · Alt / right-click erases' : 'Switch to a hex grid to draw roads',
+      this.active && this.prefs.mode === 'road',
+      !hasHexGrid,
+      () => this.toggleMode('road'),
+    );
+    const riverBtn = this.makeIconBtn(
+      'waves',
+      'Draw rivers',
+      hasHexGrid ? 'Drag across hexes · click to cycle style · Alt / right-click erases' : 'Switch to a hex grid to draw rivers',
+      this.active && this.prefs.mode === 'river',
+      !hasHexGrid,
+      () => this.toggleMode('river'),
+    );
+    const pathLayersBtn = this.makeIconBtn(
+      'layers',
+      'Road & river overlays',
+      'Choose road and river image folders or clear a layer',
+      false,
+      false,
+      () => {
+        this.hideTooltip();
+        if (pathMode) this.pathPopoverTab = pathMode;
+        this.openPopover = this.openPopover === 'paths' ? null : 'paths';
+        if (this.openPopover === 'paths') this.pathBridge?.preloadPaths(this.pathPopoverTab);
+        this.renderPopover();
+        this.renderBar(hasHexGrid);
+        this.positionPopover();
+      },
+      this.openPopover === 'paths',
+    );
     const eraseBtn = this.makeIconBtn(
       'eraser',
       'Erase hex tiles',
-      hasHexGrid ? 'Click or drag to remove tiles' : 'Switch to a hex grid to erase',
+      hasHexGrid ? 'Click or drag to remove tiles, roads & rivers' : 'Switch to a hex grid to erase',
       this.active && this.prefs.mode === 'erase',
       !hasHexGrid,
       () => this.toggleMode('erase'),
@@ -446,9 +504,9 @@ export class HexTileToolbar {
       this.positionPopover();
     });
 
-    this.barEl.append(paintBtn, eraseBtn, fogBtn, this.makeGroupBreak());
+    this.barEl.append(paintBtn, roadBtn, riverBtn, pathLayersBtn, eraseBtn, fogBtn, this.makeGroupBreak());
 
-    // Tile Palette trigger
+    // Tile Palette trigger (always shows the active terrain tile swatch)
     const paletteBtn = createEl('button');
     paletteBtn.type = 'button';
     paletteBtn.className = `aht-btn aht-choice aht-swatch-btn${this.openPopover === 'palette' ? ' is-active' : ''}`;
@@ -491,9 +549,11 @@ export class HexTileToolbar {
     const fillBtn = this.makeIconBtn(
       'paint-bucket',
       'Fill all hexes',
-      hasHexGrid ? 'Cover the whole map with the selected tile' : 'Needs a hex grid',
+      !hasHexGrid
+        ? 'Needs a hex grid'
+        : (pathMode ? 'Switch to Paint mode to fill hexes' : 'Cover the whole map with the selected tile'),
       false,
-      !hasHexGrid || !this.prefs.imagePath,
+      !hasHexGrid || !this.prefs.imagePath || pathMode !== null,
       () => {
         this.hideTooltip();
         this.openPopover = this.openPopover === 'confirm-fill' ? null : 'confirm-fill';
@@ -506,9 +566,9 @@ export class HexTileToolbar {
     const clearBtn = this.makeIconBtn(
       'trash-2',
       'Clear all tiles',
-      tiles.length > 0 ? `Remove all ${tiles.length} hex tiles` : 'No tiles placed',
+      totalPlaced > 0 ? this.formatClearSummary(tiles.length, roads.length, rivers.length) : 'No tiles, roads, or rivers placed',
       false,
-      tiles.length === 0,
+      totalPlaced === 0,
       () => {
         this.hideTooltip();
         this.openPopover = this.openPopover === 'confirm-clear' ? null : 'confirm-clear';
@@ -524,7 +584,7 @@ export class HexTileToolbar {
     const undoBtn = this.makeIconBtn(
       'undo-2',
       'Undo',
-      'Undo last tile or fog change',
+      'Undo last tile, path, or fog change',
       false,
       !scopeKey || !this.store.canUndo(scopeKey),
       () => { if (scopeKey) this.store.undo(scopeKey); },
@@ -532,7 +592,7 @@ export class HexTileToolbar {
     const redoBtn = this.makeIconBtn(
       'redo-2',
       'Redo',
-      'Redo last tile or fog change',
+      'Redo last tile, path, or fog change',
       false,
       !scopeKey || !this.store.canRedo(scopeKey),
       () => { if (scopeKey) this.store.redo(scopeKey); },
@@ -560,11 +620,51 @@ export class HexTileToolbar {
     this.hideTooltip();
     this.popoverEl.toggleClass('is-open', true);
     if (this.openPopover === 'palette') this.renderPalettePopover();
+    else if (this.openPopover === 'paths') this.renderPathPopover(this.pathPopoverTab);
     else if (this.openPopover === 'scale') this.renderScalePopover();
     else if (this.openPopover === 'fog') this.renderFogPopover();
     else if (this.openPopover === 'confirm-fill') this.renderConfirmFillPopover();
     else this.renderConfirmClearPopover();
     this.positionPopover();
+  }
+
+  private formatClearSummary(tileCount: number, roadCount: number, riverCount: number): string {
+    const parts: string[] = [];
+    if (tileCount > 0) parts.push(`${tileCount} tile${tileCount === 1 ? '' : 's'}`);
+    if (roadCount > 0) parts.push(`${roadCount} road hex${roadCount === 1 ? '' : 'es'}`);
+    if (riverCount > 0) parts.push(`${riverCount} river hex${riverCount === 1 ? '' : 'es'}`);
+    return `Remove ${parts.join(', ')}`;
+  }
+
+  private renderPathPopover(kind: PathKind): void {
+    const { folders, byFolder } = collectVaultFolders(this.app);
+    const snap = this.handle.readState();
+    const summary: PathBankSummary = this.pathBridge?.getPathBankSummary(kind) ?? {
+      ready: true,
+      usingBuiltIn: true,
+      coveredMasks: 0,
+      autoScale: null,
+      assetOrientation: null,
+      byShape: {},
+    };
+    renderPathMappingPanel(this.popoverEl, {
+      app: this.app,
+      store: this.store,
+      kind,
+      tileFolder: this.prefs.folder,
+      orientation: snap.layout?.orientation ?? 'flat',
+      scopeKey: this.currentScopeKey(),
+      folders,
+      byFolder,
+      summary,
+      onSwitchTab: (next) => {
+        this.pathPopoverTab = next;
+        this.pathBridge?.preloadPaths(next);
+        this.renderPopover();
+      },
+      onPreload: (k) => this.pathBridge?.preloadPaths(k),
+      onRefresh: () => this.refresh(),
+    });
   }
 
   private renderPalettePopover(): void {
@@ -832,11 +932,14 @@ export class HexTileToolbar {
 
   private renderConfirmClearPopover(): void {
     const scopeKey = this.currentScopeKey();
-    const count = scopeKey ? this.store.getTiles(scopeKey).length : 0;
+    const tileCount = scopeKey ? this.store.getTiles(scopeKey).length : 0;
+    const roadCount = scopeKey ? this.store.getPaths(scopeKey, 'road').length : 0;
+    const riverCount = scopeKey ? this.store.getPaths(scopeKey, 'river').length : 0;
+    const summary = this.formatClearSummary(tileCount, roadCount, riverCount);
 
     this.renderConfirmPopover(
       'Clear all tiles?',
-      `This will remove all ${count} hex tile${count === 1 ? '' : 's'} placed on this level.`,
+      `This will ${summary.toLowerCase()} placed on this level.`,
       'Yes, clear all',
       true,
       () => {

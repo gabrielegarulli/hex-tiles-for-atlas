@@ -3,8 +3,10 @@ import { ATLAS_VIEW_TYPE, discoverAtlasViews, type AtlasViewHandle } from './atl
 import { HexTileController } from './hexTileController';
 import { HexTileLayer } from './hexTileLayer';
 import { HexTileToolbar } from './hexTileToolbar';
+import { resolvePathFolder } from './pathAssets';
 import { HexTilesSettingTab } from './settingsTab';
-import { HexTileStore, sceneLevelKey } from './tileStore';
+import { DEFAULT_RIVER_FOLDER, DEFAULT_ROAD_FOLDER, HexTileStore, sceneLevelKey } from './tileStore';
+import type { PathKind } from './types';
 
 interface MountedView {
   readonly handle: AtlasViewHandle;
@@ -51,18 +53,40 @@ export default class AtlasHexTilesPlugin extends Plugin {
       }),
     );
 
-    // A fog image added, changed, removed or renamed in the fog folder: decode the clouds again.
-    const onFogFileChange = (path: string, oldPath?: string): void => {
-      const folder = this.store.getPreferences().fogFolder.trim();
-      if (!folder) return;
-      const inFolder = (p: string | undefined): boolean => p !== undefined && p.startsWith(`${folder}/`);
-      if (!inFolder(path) && !inFolder(oldPath)) return;
-      for (const view of this.mounted.values()) view.layer.reloadFog();
+    // A fog, road, or river image added, changed, removed or renamed in its folder: reload that layer.
+    const onAssetFileChange = (path: string, oldPath?: string): void => {
+      const prefs = this.store.getPreferences();
+      const inFolder = (folder: string, p: string | undefined): boolean => {
+        const trimmed = folder.trim();
+        return Boolean(trimmed) && p !== undefined && p.startsWith(`${trimmed}/`);
+      };
+
+      if (inFolder(prefs.fogFolder, path) || inFolder(prefs.fogFolder, oldPath)) {
+        for (const view of this.mounted.values()) view.layer.reloadFog();
+      }
+
+      const checkPathKind = (kind: PathKind, configured: string, defaultFolder: string): void => {
+        const effective = resolvePathFolder(this.app, configured, defaultFolder, prefs.folder, kind);
+        const boundPaths = Object.values(this.store.getPathMappings(kind)).map((b) => b?.imagePath ?? '');
+        const touchesBound = boundPaths.includes(path) || (oldPath !== undefined && boundPaths.includes(oldPath));
+        if (
+          touchesBound
+          || inFolder(configured, path)
+          || inFolder(configured, oldPath)
+          || inFolder(effective, path)
+          || inFolder(effective, oldPath)
+        ) {
+          for (const view of this.mounted.values()) view.layer.reloadPaths(kind);
+        }
+      };
+
+      checkPathKind('road', prefs.roadFolder, DEFAULT_ROAD_FOLDER);
+      checkPathKind('river', prefs.riverFolder, DEFAULT_RIVER_FOLDER);
     };
-    this.registerEvent(this.app.vault.on('create', (file) => onFogFileChange(file.path)));
-    this.registerEvent(this.app.vault.on('modify', (file) => onFogFileChange(file.path)));
-    this.registerEvent(this.app.vault.on('delete', (file) => onFogFileChange(file.path)));
-    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => onFogFileChange(file.path, oldPath)));
+    this.registerEvent(this.app.vault.on('create', (file) => onAssetFileChange(file.path)));
+    this.registerEvent(this.app.vault.on('modify', (file) => onAssetFileChange(file.path)));
+    this.registerEvent(this.app.vault.on('delete', (file) => onAssetFileChange(file.path)));
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => onAssetFileChange(file.path, oldPath)));
 
     this.registerDomEvent(window, 'keydown', (e) => this.handleKeydown(e));
 
@@ -105,9 +129,19 @@ export default class AtlasHexTilesPlugin extends Plugin {
 
   private mountHandle(handle: AtlasViewHandle): void {
     const layer = new HexTileLayer(this.app, handle, this.store);
-    const toolbar = new HexTileToolbar(this.app, handle, this.store, (active) => {
-      if (!active) layer.setHover(null);
-    });
+    const toolbar = new HexTileToolbar(
+      this.app,
+      handle,
+      this.store,
+      (active) => {
+        if (!active) layer.setHover(null);
+      },
+      {
+        preloadPaths: (kind) => layer.preloadPaths(kind),
+        getPathBankSummary: (kind) => layer.getPathBankSummary(kind),
+        onPathBankUpdate: (listener) => layer.onPathBankUpdate(listener),
+      },
+    );
     const controller = new HexTileController(handle, this.store, layer, toolbar);
     this.mounted.set(handle.leaf, { handle, layer, toolbar, controller });
   }
