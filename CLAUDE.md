@@ -44,8 +44,9 @@ bundled by esbuild, tested with Vitest. Desktop only.
    - no `!important` in `styles.css` (the directory's CSS lint flags each
      one): start the selector with `.aht-root.aht-root` to outrank Obsidian's
      button styles instead. `npm run preflight` fails on one;
-   - settings go in `getSettingDefinitions()` (`src/settingsTab.ts`), which
-     `display()` draws on Obsidian before 1.13.
+   - settings go in `getSettingDefinitions()` (`src/settingsTab.ts`); no
+     `display()`, which is deprecated. `minAppVersion` is 1.13.0, so newer
+     API needs no fallback until it goes past that.
 3. **No network requests**, no `eval`, no `child_process`. The README promises
    the plugin makes none.
 4. **Don't change the version** in `manifest.json`, `package.json` or
