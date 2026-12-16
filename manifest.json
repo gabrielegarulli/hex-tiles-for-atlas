@@ -2,7 +2,7 @@
   "id": "hex-tiles-for-atlas",
   "name": "Hex Tiles for Atlas",
   "version": "0.1.1",
-  "minAppVersion": "1.5.0",
+  "minAppVersion": "1.13.0",
   "description": "A community extension, not made, endorsed or supported by Atlas VTT or Atlas Online. Support: github.com/gabrielegarulli/hex-tiles-for-atlas/issues. Paint, swap, scale and fill 2.5D hex terrain tiles on Atlas VTT hex grids.",
   "author": "Gabriele Garulli",
   "authorUrl": "https://github.com/gabrielegarulli",

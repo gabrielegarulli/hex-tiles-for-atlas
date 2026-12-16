@@ -1,6 +1,8 @@
 /* Matched to Atlas VTT's main toolbar tokens (_tokens.scss, _mixins.scss, main.scss):
    surface inset 4px, border 1.5px, control radius 10px, surface radius 15.5px, button 40x40px.
-   Explicit !important overrides Obsidian's global button fill/box-shadow, just as Atlas does. */
+   Rules that override Obsidian's global button fill and box-shadow start with a doubled
+   `.aht-root.aht-root`, which outranks Obsidian's button selectors without `!important`
+   (Obsidian's directory flags every `!important`). */
 
 .aht-root {
   position: absolute;
@@ -40,34 +42,34 @@
   transition: border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-bar button.aht-grip {
+.aht-root.aht-root .aht-bar button.aht-grip {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px !important;
-  min-width: 20px !important;
-  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
-  min-height: 0 !important;
-  padding: 0 !important;
-  border: none !important;
-  outline: none !important;
+  width: 20px;
+  min-width: 20px;
+  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px));
+  min-height: 0;
+  padding: 0;
+  border: none;
+  outline: none;
   border-radius: var(--aht-btn-radius, 10px);
-  background: transparent !important;
-  box-shadow: none !important;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-faint);
   cursor: grab;
   transition: color 100ms cubic-bezier(0.4, 0, 0.2, 1), background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-bar button.aht-grip:hover {
-  color: var(--text-normal) !important;
-  background: var(--background-modifier-hover) !important;
+.aht-root.aht-root .aht-bar button.aht-grip:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
 }
 
-.aht-root.is-dragging .aht-bar button.aht-grip {
+.aht-root.aht-root.aht-root.is-dragging .aht-bar button.aht-grip {
   cursor: grabbing;
-  color: var(--text-normal) !important;
+  color: var(--text-normal);
 }
 
 .aht-bar button.aht-grip svg {
@@ -75,21 +77,21 @@
   height: 14px;
 }
 
-.aht-bar button.aht-btn {
+.aht-root.aht-root .aht-bar button.aht-btn {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
-  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
-  min-height: 0 !important;
-  padding: 0 !important;
-  border: none !important;
-  outline: none !important;
-  border-radius: var(--aht-btn-radius, 10px) !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: var(--aht-icon-color, var(--text-muted)) !important;
+  width: var(--aht-btn-size, var(--atlas-button-height-l, 40px));
+  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px));
+  min-height: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  border-radius: var(--aht-btn-radius, 10px);
+  background: transparent;
+  box-shadow: none;
+  color: var(--aht-icon-color, var(--text-muted));
   cursor: pointer;
   transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
               background-color 100ms cubic-bezier(0.4, 0, 0.2, 1),
@@ -103,45 +105,45 @@
   flex-shrink: 0;
 }
 
-.aht-bar button.aht-btn:hover:not(:disabled) {
-  background: var(--background-modifier-hover) !important;
-  color: var(--text-normal) !important;
+.aht-root.aht-root .aht-bar button.aht-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
-.aht-bar button.aht-btn:active:not(:disabled) {
+.aht-root.aht-root .aht-bar button.aht-btn:active:not(:disabled) {
   transform: scale(0.96);
 }
 
-.aht-bar button.aht-btn:disabled {
-  background: transparent !important;
-  color: var(--text-muted) !important;
+.aht-root.aht-root .aht-bar button.aht-btn:disabled {
+  background: transparent;
+  color: var(--text-muted);
   opacity: 0.35;
   cursor: not-allowed;
 }
 
-.aht-bar button.aht-btn.is-active {
-  background: var(--aht-accent-bg, var(--interactive-accent)) !important;
-  color: var(--aht-accent-fg, var(--text-on-accent)) !important;
+.aht-root.aht-root .aht-bar button.aht-btn.is-active {
+  background: var(--aht-accent-bg, var(--interactive-accent));
+  color: var(--aht-accent-fg, var(--text-on-accent));
 }
 
-.aht-bar button.aht-btn.is-active:hover:not(:disabled) {
-  background: var(--interactive-accent-hover) !important;
-  color: var(--aht-accent-fg, var(--text-on-accent)) !important;
+.aht-root.aht-root .aht-bar button.aht-btn.is-active:hover:not(:disabled) {
+  background: var(--interactive-accent-hover);
+  color: var(--aht-accent-fg, var(--text-on-accent));
 }
 
 /* Open popover choices tint rather than full accent fill, matching Atlas's ToolOptionsBar. */
-.aht-bar button.aht-btn.aht-choice.is-active {
-  background: var(--background-modifier-active-hover) !important;
-  color: var(--text-accent) !important;
+.aht-root.aht-root .aht-bar button.aht-btn.aht-choice.is-active {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent);
 }
 
-.aht-bar button.aht-btn.aht-choice.is-active:hover:not(:disabled) {
-  background: var(--background-modifier-active-hover) !important;
-  color: var(--text-accent-hover) !important;
+.aht-root.aht-root .aht-bar button.aht-btn.aht-choice.is-active:hover:not(:disabled) {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent-hover);
 }
 
-.aht-bar button.aht-btn.aht-swatch-btn {
-  padding: 6px !important;
+.aht-root.aht-root .aht-bar button.aht-btn.aht-swatch-btn {
+  padding: 6px;
 }
 
 .aht-bar button.aht-btn.aht-swatch-btn img {
@@ -151,21 +153,21 @@
   display: block;
 }
 
-.aht-bar button.aht-btn.aht-scale-btn {
-  width: auto !important;
-  min-width: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
-  padding: 0 8px !important;
+.aht-root.aht-root .aht-bar button.aht-btn.aht-scale-btn {
+  width: auto;
+  min-width: var(--aht-btn-size, var(--atlas-button-height-l, 40px));
+  padding: 0 8px;
   font-size: var(--font-ui-small);
   font-weight: var(--font-medium);
   font-variant-numeric: tabular-nums;
 }
 
-.aht-bar button.aht-btn.aht-fog-btn {
+.aht-root.aht-root .aht-bar button.aht-btn.aht-fog-btn {
   position: relative;
 }
 
-.aht-bar button.aht-btn.aht-fog-btn.is-fog-on {
-  color: var(--text-accent) !important;
+.aht-root.aht-root .aht-bar button.aht-btn.aht-fog-btn.is-fog-on {
+  color: var(--text-accent);
 }
 
 .aht-fog-dot {
@@ -247,30 +249,30 @@
   color: var(--text-muted);
 }
 
-.aht-popover button.aht-swatch {
+.aht-root.aht-root .aht-popover button.aht-swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: auto !important;
+  height: auto;
   padding: 6px 4px;
-  border: 1.5px solid transparent !important;
+  border: 1.5px solid transparent;
   border-radius: 10px;
-  background: transparent !important;
-  box-shadow: none !important;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
   transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1), border-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-popover button.aht-swatch:hover {
-  background: var(--background-modifier-hover) !important;
+.aht-root.aht-root .aht-popover button.aht-swatch:hover {
+  background: var(--background-modifier-hover);
 }
 
-.aht-popover button.aht-swatch.is-selected {
-  border-color: var(--interactive-accent) !important;
-  background: var(--background-modifier-active-hover) !important;
+.aht-root.aht-root .aht-popover button.aht-swatch.is-selected {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-active-hover);
 }
 
 .aht-popover button.aht-swatch img {
@@ -313,23 +315,23 @@
   font-variant-numeric: tabular-nums;
 }
 
-.aht-popover button.aht-step-btn {
+.aht-root.aht-root .aht-popover button.aht-step-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
   padding: 0;
-  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent) !important;
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent);
   border-radius: 10px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: var(--text-normal) !important;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
   cursor: pointer;
 }
 
-.aht-popover button.aht-step-btn:hover {
-  background: var(--background-modifier-hover) !important;
+.aht-root.aht-root .aht-popover button.aht-step-btn:hover {
+  background: var(--background-modifier-hover);
 }
 
 .aht-popover button.aht-step-btn svg {
@@ -343,49 +345,49 @@
   gap: 6px;
 }
 
-.aht-popover button.aht-preset-btn {
+.aht-root.aht-root .aht-popover button.aht-preset-btn {
   height: 32px;
   padding: 0 8px;
   font-size: var(--font-ui-smaller);
   font-variant-numeric: tabular-nums;
-  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent) !important;
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent);
   border-radius: 10px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: var(--text-normal) !important;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
   cursor: pointer;
 }
 
-.aht-popover button.aht-preset-btn:hover {
-  background: var(--background-modifier-hover) !important;
+.aht-root.aht-root .aht-popover button.aht-preset-btn:hover {
+  background: var(--background-modifier-hover);
 }
 
-.aht-popover button.aht-preset-btn.is-selected {
-  border-color: var(--interactive-accent) !important;
-  background: var(--background-modifier-active-hover) !important;
-  color: var(--text-accent) !important;
+.aht-root.aht-root .aht-popover button.aht-preset-btn.is-selected {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent);
 }
 
-.aht-popover button.aht-apply-btn {
+.aht-root.aht-root .aht-popover button.aht-apply-btn {
   width: 100%;
   height: 36px;
   padding: 0 12px;
-  border: none !important;
+  border: none;
   border-radius: 10px;
-  background: color-mix(in oklch, var(--interactive-accent) 82%, black) !important;
-  box-shadow: none !important;
-  color: var(--text-on-accent) !important;
+  background: color-mix(in oklch, var(--interactive-accent) 82%, black);
+  box-shadow: none;
+  color: var(--text-on-accent);
   font-size: var(--font-ui-small);
   font-weight: var(--font-medium);
   cursor: pointer;
   transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-popover button.aht-apply-btn:hover:not(:disabled) {
-  background: color-mix(in oklch, var(--interactive-accent) 88%, black) !important;
+.aht-root.aht-root .aht-popover button.aht-apply-btn:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--interactive-accent) 88%, black);
 }
 
-.aht-popover button.aht-apply-btn:disabled {
+.aht-root.aht-root .aht-popover button.aht-apply-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
@@ -396,28 +398,28 @@
   gap: 8px;
 }
 
-.aht-popover button.aht-toggle-row {
+.aht-root.aht-root .aht-popover button.aht-toggle-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  height: auto !important;
+  height: auto;
   padding: 7px 8px;
-  border: none !important;
+  border: none;
   border-radius: 10px;
-  background: transparent !important;
-  box-shadow: none !important;
+  background: transparent;
+  box-shadow: none;
   text-align: left;
   cursor: pointer;
   transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-popover button.aht-toggle-row:hover:not(:disabled) {
-  background: var(--background-modifier-hover) !important;
+.aht-root.aht-root .aht-popover button.aht-toggle-row:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
 }
 
-.aht-popover button.aht-toggle-row:disabled {
+.aht-root.aht-root .aht-popover button.aht-toggle-row:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -507,37 +509,37 @@
   margin-top: 2px;
 }
 
-.aht-confirm-actions button.aht-preset-btn {
+.aht-root.aht-root .aht-confirm-actions button.aht-preset-btn {
   height: 36px;
 }
 
-.aht-popover button.aht-danger-btn {
+.aht-root.aht-root .aht-popover button.aht-danger-btn {
   width: 100%;
   height: 36px;
   padding: 0 12px;
-  border: none !important;
+  border: none;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--background-modifier-error) 80%, black) !important;
-  box-shadow: none !important;
-  color: white !important;
+  background: color-mix(in srgb, var(--background-modifier-error) 80%, black);
+  box-shadow: none;
+  color: white;
   font-size: var(--font-ui-small);
   font-weight: var(--font-medium);
   cursor: pointer;
   transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.aht-popover button.aht-danger-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--background-modifier-error) 86%, black) !important;
+.aht-root.aht-root .aht-popover button.aht-danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--background-modifier-error) 86%, black);
 }
 
 /* Atlas-style floating tooltip over toolbar buttons. */
-.aht-tooltip {
+.aht-root.aht-root .aht-tooltip {
   position: absolute;
   bottom: calc(100% + 10px);
   left: 0;
   transform: translateX(-50%) translateY(4px);
   opacity: 0;
-  pointer-events: none !important;
+  pointer-events: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -551,13 +553,13 @@
   transition: opacity 120ms cubic-bezier(0.4, 0, 0.2, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.aht-tooltip.is-below {
+.aht-root.aht-root .aht-tooltip.is-below {
   bottom: auto;
   top: calc(100% + 10px);
   transform: translateX(-50%) translateY(-4px);
 }
 
-.aht-tooltip.is-visible {
+.aht-root.aht-root .aht-tooltip.is-visible {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }

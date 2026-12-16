@@ -25,7 +25,7 @@ Each scene, and each level of a scene, keeps its own tiles and fog.
 
 ## You need
 
-- **Obsidian on a computer** (Windows, macOS or Linux). The plugin doesn't run
+- **Obsidian 1.13 or later on a computer** (Windows, macOS or Linux). The plugin doesn't run
   on phones or tablets.
 - **The Atlas VTT plugin**, with a scene that has a **hex grid**.
 - **Tile images** in your vault: PNG, WebP, JPEG or AVIF. The plugin looks in
