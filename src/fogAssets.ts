@@ -29,10 +29,10 @@ function seeded(seed: number): () => number {
  * radial puffs, opaque in the middle and fading at the edges, so that
  * neighbouring clouds blend into one blanket.
  */
-export function drawBuiltInFog(doc: Document, variant: number): HTMLCanvasElement | null {
+export function drawBuiltInFog(variant: number): HTMLCanvasElement | null {
   const width = 224;
   const height = 194;
-  const canvas = doc.createElement('canvas');
+  const canvas = createEl('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');

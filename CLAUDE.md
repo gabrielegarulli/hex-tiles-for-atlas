@@ -41,6 +41,9 @@ bundled by esbuild, tested with Vitest. Desktop only.
      `tagName`, or use `composedPath()` for event targets;
    - no `any` flowing into assignments or member access: type it, or narrow
      `unknown`;
+   - no `!important` in `styles.css` (the directory's CSS lint flags each
+     one): start the selector with `.aht-root.aht-root` to outrank Obsidian's
+     button styles instead. `npm run preflight` fails on one;
    - settings go in `getSettingDefinitions()` (`src/settingsTab.ts`), which
      `display()` draws on Obsidian before 1.13.
 3. **No network requests**, no `eval`, no `child_process`. The README promises

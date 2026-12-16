@@ -240,7 +240,7 @@ export class HexTileLayer {
         if (this.destroyed || this.fogLoadingSource !== source) return;
         let canvases = decoded.filter((c): c is HTMLCanvasElement => c !== null);
         if (canvases.length === 0) {
-          canvases = Array.from({ length: BUILT_IN_FOG_VARIANTS }, (_, i) => drawBuiltInFog(activeDocument, i))
+          canvases = Array.from({ length: BUILT_IN_FOG_VARIANTS }, (_, i) => drawBuiltInFog(i))
             .filter((c): c is HTMLCanvasElement => c !== null);
         }
         const old = this.fogTextures;
