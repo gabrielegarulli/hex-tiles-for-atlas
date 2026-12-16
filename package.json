@@ -1,6 +1,6 @@
 {
   "name": "hex-tiles-for-atlas",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Paint, swap, scale and fill 2.5D hex terrain tiles on Atlas VTT hex grids, in Obsidian.",
   "private": true,
   "type": "module",
