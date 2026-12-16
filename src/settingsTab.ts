@@ -1,28 +1,6 @@
-import {
-  PluginSettingTab,
-  requireApiVersion,
-  Setting,
-  TFolder,
-  type App,
-  type Plugin,
-  type SettingDefinitionEmpty,
-  type SettingDefinitionGroup,
-  type SettingDefinitionRender,
-} from 'obsidian';
+import { PluginSettingTab, TFolder, type App, type Plugin, type SettingDefinitionItem } from 'obsidian';
 import { listFogImages } from './fogAssets';
 import { DEFAULT_FOG_FOLDER, DEFAULT_FOG_SCALE, FOG_SCALE_RANGE, type HexTileStore } from './tileStore';
-
-/**
- * A row of the tab: `render` adds controls to a `Setting` already named and
- * described, or, with no `render`, a line of text. Only these two shapes, so
- * the `display()` fallback below can draw every row Obsidian 1.13 would.
- */
-type SettingRow = (SettingDefinitionRender & { render: (setting: Setting) => void }) | SettingDefinitionEmpty;
-
-interface SettingsGroup extends Pick<SettingDefinitionGroup, 'heading'> {
-  type: 'group';
-  items: SettingRow[];
-}
 
 /** Every folder in the vault, sorted, for the fog folder dropdown. */
 function vaultFolders(app: App): string[] {
@@ -38,9 +16,8 @@ function vaultFolders(app: App): string[] {
  * whatever images are in the chosen vault folder, and soft built-in clouds
  * when that folder has none.
  *
- * Obsidian 1.13 and later draws the tab from `getSettingDefinitions()`, which
- * is also what its settings search finds. Earlier versions call `display()`,
- * which walks the same definitions into `Setting`s, so the two cannot drift.
+ * Obsidian draws the tab from `getSettingDefinitions()` (1.13, the plugin's
+ * minAppVersion), which is also what its settings search finds.
  */
 export class HexTilesSettingTab extends PluginSettingTab {
   constructor(
@@ -51,7 +28,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
-  getSettingDefinitions(): SettingsGroup[] {
+  getSettingDefinitions(): SettingDefinitionItem[] {
     const prefs = this.store.getPreferences();
     const current = prefs.fogFolder;
     const found = current ? listFogImages(this.app, current).length : 0;
@@ -115,23 +92,8 @@ export class HexTilesSettingTab extends PluginSettingTab {
     ];
   }
 
-  /** Obsidian before 1.13: draws the same definitions by hand. */
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-    for (const group of this.getSettingDefinitions()) {
-      new Setting(containerEl).setName(group.heading ?? '').setHeading();
-      for (const row of group.items) {
-        const setting = new Setting(containerEl).setName(row.name);
-        if (row.desc !== undefined) setting.setDesc(row.desc);
-        if (row.render) row.render(setting);
-      }
-    }
-  }
-
   /** Redraws after a change that alters the rows themselves. */
   private refresh(): void {
-    if (requireApiVersion('1.13.0')) this.update();
-    else this.display();
+    this.update();
   }
 }

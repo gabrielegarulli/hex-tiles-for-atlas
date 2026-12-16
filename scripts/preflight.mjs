@@ -91,6 +91,14 @@ const walk = (rel) => {
 };
 walk('');
 
+// The directory's CSS lint flags every !important: outrank Obsidian's
+// selectors with specificity instead (styles.css explains how).
+if (exists('styles.css')) {
+  const css = read('styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const count = (css.match(/!\s*important/gi) ?? []).length;
+  if (count) errors.push(`styles.css has ${count} !important; raise the selector's specificity instead`);
+}
+
 if (release !== undefined) {
   if (!SEMVER.test(release)) errors.push(`release ${release} must be exactly x.y.z, with no "v"`);
   else if (release !== manifest.version) errors.push(`release ${release} != manifest version ${manifest.version}`);
