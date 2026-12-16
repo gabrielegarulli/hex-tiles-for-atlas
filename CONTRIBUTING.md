@@ -1,0 +1,102 @@
+# Contributing
+
+Thanks for helping with Hex Tiles for Atlas.
+
+## Reporting a problem
+
+[Open an issue](../../issues/new/choose). Please include your Obsidian
+version, the plugin's and Atlas VTT's versions (**Settings → Community
+plugins**), what you did and what you expected. Screenshots help.
+
+## Contributing code
+
+**Pull requests are welcome.** Open one against `main`. CI runs the checks
+below on it, and the maintainer squash-merges it once it's reviewed.
+
+- **For anything bigger than a fix, open an issue first**, so we can agree on
+  the shape before you spend the time.
+- **No art in the repository.** Players bring their own tiles and fog clouds,
+  and the plugin reads them from their vault. Where the plugin needs a
+  default (the built-in fog), it draws it in code (`src/fogAssets.ts`).
+- **Keep to what Obsidian's directory accepts.** `npm run lint` runs
+  [eslint-plugin-obsidianmd](https://github.com/obsidianmd/eslint-plugin)'s
+  recommended rules, the same ones the directory reviews a release with. Use
+  `createEl`/`createDiv`, CSS classes and `setCssProps` for CSS variables,
+  rather than inline styles.
+
+## Building and checking
+
+You need Node.js 22.
+
+```bash
+npm ci
+npm run typecheck   # TypeScript
+npm run lint        # ESLint, with Obsidian's directory rules
+npm run build       # → dist/main.js, dist/manifest.json, dist/styles.css
+npm test            # Vitest
+npm run preflight   # what Obsidian's plugin directory checks, after the build
+```
+
+**CI** (`plugin-ci.yml`) runs all five on every push to `main` and every pull
+request, with no secrets.
+
+## Running it in a test vault
+
+The tests cover the hex geometry and the tile store, not the toolbar or the
+map, so try every change in Obsidian itself.
+
+1. **Make a vault just for this**, with the **Atlas VTT** plugin and a scene
+   on a hex grid, a folder of tile images and, to try the fog, a folder of
+   cloud images.
+2. **Point the vault's plugin folder at `dist/`**, so every build lands
+   without copying:
+
+   ```bash
+   # macOS / Linux
+   ln -s "$PWD/dist" "<vault>/.obsidian/plugins/hex-tiles-for-atlas"
+   ```
+
+   ```bat
+   :: Windows (Command Prompt; a junction needs no admin rights)
+   mklink /J "<vault>\.obsidian\plugins\hex-tiles-for-atlas" "%CD%\dist"
+   ```
+
+3. **Enable it** in **Settings → Community plugins**.
+4. **While you work**, run `npm run dev`. It rebuilds `dist/` on every save.
+   Reload the plugin to pick it up: turn it off and on, or run **Reload app
+   without saving** from the command palette.
+
+Check your change in both the light and the dark theme.
+
+## Where things live
+
+| File | What it does |
+| --- | --- |
+| `src/main.ts` | The plugin: finds Atlas VTT views and mounts a layer and toolbar on each |
+| `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, its PIXI viewport, its scene |
+| `src/hexGeometry.ts` | Hex maths: pixel ↔ hex, neighbours, draw order |
+| `src/hexTileLayer.ts` | Draws tiles and fog on the map |
+| `src/hexTileController.ts` | Turns pointer input into paint, erase and reveal |
+| `src/hexTileToolbar.ts` | The toolbar and its popovers |
+| `src/tileStore.ts` | Saved tiles, fog, undo/redo and preferences, per scene and level |
+| `src/fogAssets.ts` | Lists the fog folder's images, and draws the built-in clouds |
+| `src/settingsTab.ts` | The settings tab: fog image folder and cloud size |
+
+## Releases
+
+The maintainer bumps the version in `manifest.json`, `package.json` and
+`versions.json`, then runs **Actions → Prepare Plugin Release** with that
+version. It runs every check above, attests the build, and creates a **draft**
+release tagged with the bare version (`0.1.0`, never `v0.1.0`, as Obsidian and
+BRAT expect) carrying `main.js`, `manifest.json` and `styles.css`. Publishing
+the draft is done by hand.
+
+## Licensing your contribution
+
+By contributing you agree that your contribution is licensed under this
+repository's [MIT licence](LICENSE).
+
+## Security
+
+See [SECURITY.md](SECURITY.md). Please don't report a vulnerability in a public
+issue.

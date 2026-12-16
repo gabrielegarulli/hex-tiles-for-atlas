@@ -1,0 +1,576 @@
+/* Matched to Atlas VTT's main toolbar tokens (_tokens.scss, _mixins.scss, main.scss):
+   surface inset 4px, border 1.5px, control radius 10px, surface radius 15.5px, button 40x40px.
+   Explicit !important overrides Obsidian's global button fill/box-shadow, just as Atlas does. */
+
+.aht-root {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1050;
+  pointer-events: none;
+  user-select: none;
+}
+
+.aht-root.is-placed {
+  left: var(--aht-x);
+  top: var(--aht-y);
+  right: auto;
+  bottom: auto;
+}
+
+.aht-root > * {
+  pointer-events: auto;
+}
+
+.aht-root.is-dragging .aht-bar {
+  border-color: color-mix(in oklch, var(--interactive-accent) 50%, transparent);
+}
+
+.aht-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  height: var(--aht-bar-height, 54px);
+  gap: var(--aht-bar-gap, 4px);
+  padding: var(--aht-bar-padding, 6px);
+  background: var(--aht-bar-bg, var(--background-primary));
+  border: var(--aht-bar-border, 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent));
+  border-radius: var(--aht-bar-radius, 15.5px);
+  box-shadow: var(--aht-bar-shadow, var(--shadow-l));
+  transition: border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-bar button.aht-grip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px !important;
+  min-width: 20px !important;
+  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  border-radius: var(--aht-btn-radius, 10px);
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-faint);
+  cursor: grab;
+  transition: color 100ms cubic-bezier(0.4, 0, 0.2, 1), background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-bar button.aht-grip:hover {
+  color: var(--text-normal) !important;
+  background: var(--background-modifier-hover) !important;
+}
+
+.aht-root.is-dragging .aht-bar button.aht-grip {
+  cursor: grabbing;
+  color: var(--text-normal) !important;
+}
+
+.aht-bar button.aht-grip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.aht-bar button.aht-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
+  height: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  border-radius: var(--aht-btn-radius, 10px) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--aht-icon-color, var(--text-muted)) !important;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+              background-color 100ms cubic-bezier(0.4, 0, 0.2, 1),
+              color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-bar button.aht-btn svg {
+  width: var(--aht-icon-size, 16px);
+  height: var(--aht-icon-size, 16px);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.aht-bar button.aht-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover) !important;
+  color: var(--text-normal) !important;
+}
+
+.aht-bar button.aht-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.aht-bar button.aht-btn:disabled {
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.aht-bar button.aht-btn.is-active {
+  background: var(--aht-accent-bg, var(--interactive-accent)) !important;
+  color: var(--aht-accent-fg, var(--text-on-accent)) !important;
+}
+
+.aht-bar button.aht-btn.is-active:hover:not(:disabled) {
+  background: var(--interactive-accent-hover) !important;
+  color: var(--aht-accent-fg, var(--text-on-accent)) !important;
+}
+
+/* Open popover choices tint rather than full accent fill, matching Atlas's ToolOptionsBar. */
+.aht-bar button.aht-btn.aht-choice.is-active {
+  background: var(--background-modifier-active-hover) !important;
+  color: var(--text-accent) !important;
+}
+
+.aht-bar button.aht-btn.aht-choice.is-active:hover:not(:disabled) {
+  background: var(--background-modifier-active-hover) !important;
+  color: var(--text-accent-hover) !important;
+}
+
+.aht-bar button.aht-btn.aht-swatch-btn {
+  padding: 6px !important;
+}
+
+.aht-bar button.aht-btn.aht-swatch-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.aht-bar button.aht-btn.aht-scale-btn {
+  width: auto !important;
+  min-width: var(--aht-btn-size, var(--atlas-button-height-l, 40px)) !important;
+  padding: 0 8px !important;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.aht-bar button.aht-btn.aht-fog-btn {
+  position: relative;
+}
+
+.aht-bar button.aht-btn.aht-fog-btn.is-fog-on {
+  color: var(--text-accent) !important;
+}
+
+.aht-fog-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--interactive-accent);
+  pointer-events: none;
+}
+
+/* Subtle group break matching Atlas's toolbar rhythm. */
+.aht-group-break {
+  flex: none;
+  width: 2px;
+}
+
+/* Popover matches the exact width of the bar. */
+.aht-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  width: 100%;
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--background-primary);
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent);
+  border-radius: 15.5px;
+  box-shadow: var(--shadow-l);
+}
+
+.aht-popover.is-open {
+  display: flex;
+}
+
+.aht-root.is-popover-below .aht-popover {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.aht-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aht-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.aht-select,
+.aht-search {
+  width: 100%;
+  border-radius: 10px;
+  font-size: var(--font-ui-small);
+}
+
+.aht-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.aht-empty {
+  grid-column: 1 / -1;
+  padding: 14px 8px;
+  text-align: center;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.aht-popover button.aht-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: auto !important;
+  padding: 6px 4px;
+  border: 1.5px solid transparent !important;
+  border-radius: 10px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1), border-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-popover button.aht-swatch:hover {
+  background: var(--background-modifier-hover) !important;
+}
+
+.aht-popover button.aht-swatch.is-selected {
+  border-color: var(--interactive-accent) !important;
+  background: var(--background-modifier-active-hover) !important;
+}
+
+.aht-popover button.aht-swatch img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  display: block;
+}
+
+.aht-swatch-name {
+  width: 100%;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.aht-scale-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aht-scale-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.aht-scale-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.aht-popover button.aht-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent) !important;
+  border-radius: 10px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-normal) !important;
+  cursor: pointer;
+}
+
+.aht-popover button.aht-step-btn:hover {
+  background: var(--background-modifier-hover) !important;
+}
+
+.aht-popover button.aht-step-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.aht-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.aht-popover button.aht-preset-btn {
+  height: 32px;
+  padding: 0 8px;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent) !important;
+  border-radius: 10px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-normal) !important;
+  cursor: pointer;
+}
+
+.aht-popover button.aht-preset-btn:hover {
+  background: var(--background-modifier-hover) !important;
+}
+
+.aht-popover button.aht-preset-btn.is-selected {
+  border-color: var(--interactive-accent) !important;
+  background: var(--background-modifier-active-hover) !important;
+  color: var(--text-accent) !important;
+}
+
+.aht-popover button.aht-apply-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: none !important;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--interactive-accent) 82%, black) !important;
+  box-shadow: none !important;
+  color: var(--text-on-accent) !important;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-popover button.aht-apply-btn:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--interactive-accent) 88%, black) !important;
+}
+
+.aht-popover button.aht-apply-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.aht-fog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aht-popover button.aht-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: auto !important;
+  padding: 7px 8px;
+  border: none !important;
+  border-radius: 10px;
+  background: transparent !important;
+  box-shadow: none !important;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-popover button.aht-toggle-row:hover:not(:disabled) {
+  background: var(--background-modifier-hover) !important;
+}
+
+.aht-popover button.aht-toggle-row:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.aht-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.aht-toggle-title {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+  font-weight: var(--font-medium);
+}
+
+.aht-toggle-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.aht-toggle-checkbox {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.aht-switch {
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--background-modifier-border-hover);
+  transition: background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.aht-switch.is-on {
+  background: var(--interactive-accent);
+}
+
+.aht-switch.is-on::after {
+  transform: translateX(16px);
+}
+
+.aht-fog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.aht-confirm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aht-confirm-title {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.aht-confirm-body {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.aht-confirm-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.aht-confirm-actions button.aht-preset-btn {
+  height: 36px;
+}
+
+.aht-popover button.aht-danger-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: none !important;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--background-modifier-error) 80%, black) !important;
+  box-shadow: none !important;
+  color: white !important;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  transition: background-color 100ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.aht-popover button.aht-danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--background-modifier-error) 86%, black) !important;
+}
+
+/* Atlas-style floating tooltip over toolbar buttons. */
+.aht-tooltip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  transform: translateX(-50%) translateY(4px);
+  opacity: 0;
+  pointer-events: none !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  white-space: nowrap;
+  background: var(--background-primary);
+  border: 1.5px solid color-mix(in oklch, var(--mono-100) 18%, transparent);
+  border-radius: 10px;
+  box-shadow: var(--shadow-s);
+  transition: opacity 120ms cubic-bezier(0.4, 0, 0.2, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.aht-tooltip.is-below {
+  bottom: auto;
+  top: calc(100% + 10px);
+  transform: translateX(-50%) translateY(-4px);
+}
+
+.aht-tooltip.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.aht-tooltip__label {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  color: var(--text-normal);
+  line-height: 1.25;
+}
+
+.aht-tooltip__hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  line-height: 1.25;
+}

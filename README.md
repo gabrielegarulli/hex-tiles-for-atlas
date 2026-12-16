@@ -1,0 +1,101 @@
+# Hex Tiles for Atlas
+
+Hex Tiles for Atlas is a community extension. It is not made, endorsed or supported by Atlas VTT or Atlas Online. [Get support here](https://github.com/gabrielegarulli/hex-tiles-for-atlas/issues).
+
+An Obsidian plugin that paints 2.5D hex terrain tiles onto the hex grids of
+Atlas VTT scenes. Pick a tile from a folder in
+your vault and click or drag across the grid. Tiles interlock from top to
+bottom, so the taller art on each tile overlaps the row behind it the way a
+hand-drawn hex map does.
+
+It is still young. Please [report what you find](../../issues).
+
+## What it does
+
+- **Paint** a tile on a hex, or drag to paint a run of them. Paint over a tile
+  to swap it.
+- **Erase** tiles, or hold **Alt** while painting.
+- **Scale** the tiles to fit your art, per hex or for every tile at once.
+- **Fog of war and reveal**: cover the map in fog and uncover it hex by hex.
+  **Alt** hides a hex again. The clouds are your own images, or plain
+  built-in ones.
+- **Undo and redo**, and a toolbar you can drag anywhere on the map.
+
+Each scene, and each level of a scene, keeps its own tiles and fog.
+
+## You need
+
+- **Obsidian on a computer** (Windows, macOS or Linux). The plugin doesn't run
+  on phones or tablets.
+- **The Atlas VTT plugin**, with a scene that has a **hex grid**.
+- **Tile images** in your vault: PNG, WebP, JPEG or AVIF. The plugin looks in
+  `atlas-vtt/assets/hex-tiles` first, and you can choose any folder from the
+  toolbar. No art comes with the plugin.
+
+## Installing
+
+Hex Tiles for Atlas is not in Obsidian's **Community plugins** browser yet.
+Until it is, install it with BRAT or from a release.
+
+### With BRAT
+
+1. Install and enable **BRAT** from **Settings → Community plugins → Browse**.
+2. In **Settings → BRAT**, click **Add beta plugin** and paste
+   `gabrielegarulli/hex-tiles-for-atlas`.
+3. Enable **Hex Tiles for Atlas** in **Settings → Community plugins**.
+
+### From a GitHub release
+
+1. Open the [latest release](../../releases/latest) and download `main.js`,
+   `manifest.json` and `styles.css`.
+2. In your vault, make the folder `.obsidian/plugins/hex-tiles-for-atlas` and
+   put the three files in it. (`.obsidian` is hidden: on Windows 11 use
+   **View → Show → Hidden items**, on macOS press **Cmd + Shift + .**)
+3. In **Settings → Community plugins**, click the reload button and enable
+   **Hex Tiles for Atlas**.
+
+## Using it
+
+Open an Atlas VTT scene with a hex grid. The Hex Tiles toolbar appears at the
+bottom right of the map. If it doesn't, click the hexagon in the ribbon or run
+**Toggle Hex Tiles bar** from the command palette. **Reset Hex Tiles toolbar
+position** brings a toolbar you dragged off screen back.
+
+1. Open the **tile palette**, choose a **tile folder** and click a tile.
+2. Click or drag on the map to paint.
+3. Use the **tile scale** control if your art is larger or smaller than the
+   grid's hexes.
+
+## Fog images
+
+The plugin ships no art, so the fog of war draws plain grey clouds until you
+give it your own.
+
+1. Put your cloud images in a vault folder, for example
+   `atlas-vtt/assets/hex-fog`. PNG or WebP with a transparent background
+   works best. Each image is one cloud, and the plugin picks one per hex, so
+   two or three different clouds look more natural than one.
+2. Open **Settings → Hex Tiles for Atlas** and choose that folder as the
+   **Fog image folder**. It shows how many images it found.
+3. Adjust **Fog cloud size** until neighbouring clouds blanket the map
+   without gaps.
+
+Adding, changing or removing an image in the folder updates the map's fog
+straight away.
+
+## What it reads and writes
+
+- It reads the image files in the tile folder and the fog folder you choose.
+- It keeps your tiles, fog and toolbar settings in the plugin's own
+  `data.json`, inside `.obsidian/plugins/hex-tiles-for-atlas/`. It does not
+  change your scene files.
+- It makes no network requests.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+The code is [MIT](LICENSE).

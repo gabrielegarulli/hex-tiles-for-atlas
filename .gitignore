@@ -1,0 +1,12 @@
+node_modules/
+dist/
+main.js
+*.map
+
+# Obsidian writes these next to an installed plugin; never source.
+data.json
+.hotreload
+
+*.log
+.DS_Store
+*.tsbuildinfo
