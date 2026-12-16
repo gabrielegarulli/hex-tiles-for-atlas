@@ -44,9 +44,6 @@ bundled by esbuild, tested with Vitest. Desktop only.
    one place. The one exception is `syncMetricsFromAtlas` in
    `src/hexTileToolbar.ts`, which reads Atlas's toolbar CSS classes to match
    its look.
-6. **No AI attribution in git.** No `Co-Authored-By: Claude …` trailer, no
-   "Generated with Claude Code" line, in commits, pull request descriptions or
-   release notes.
 
 ## Before calling a change done
 
