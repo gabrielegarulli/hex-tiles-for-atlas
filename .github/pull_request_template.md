@@ -1,3 +1,5 @@
+<!-- Pull requests go against `develop`, not `main`. If the base branch above says `main`, change it. -->
+
 ## What this changes
 
 <!-- What it does, and why. Link the issue it closes: "Closes #123". -->

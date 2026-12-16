@@ -10,8 +10,23 @@ plugins**), what you did and what you expected. Screenshots help.
 
 ## Contributing code
 
-**Pull requests are welcome.** Open one against `main`. CI runs the checks
-below on it, and the maintainer squash-merges it once it's reviewed.
+**Pull requests are welcome.** CI runs the checks below on each one, and the
+maintainer squash-merges it once it's reviewed.
+
+### Branches
+
+| Branch | What it is | Who merges into it |
+| --- | --- | --- |
+| `develop` | Where work happens. Start here. | The maintainer, from pull requests |
+| `main` | The released plugin: Obsidian reads `manifest.json` and the README from it | Only the maintainer, from `develop`, for a release |
+
+1. Fork the repository and clone your fork.
+2. Branch from `develop`: `git switch develop && git switch -c fix/short-name`.
+3. Open your pull request **against `develop`**, not `main`. GitHub suggests
+   `main` by default, so change the base branch when you open it.
+
+Both branches are protected: no direct pushes, no force pushes, and CI must
+pass before a merge.
 
 - **For anything bigger than a fix, open an issue first**, so we can agree on
   the shape before you spend the time.
@@ -84,7 +99,7 @@ Check your change in both the light and the dark theme.
 
 ## Releases
 
-The maintainer bumps the version in `manifest.json`, `package.json` and
+The maintainer merges `develop` into `main`, bumps the version in `manifest.json`, `package.json` and
 `versions.json`, then runs **Actions → Prepare Plugin Release** with that
 version. It runs every check above, attests the build, and creates a **draft**
 release tagged with the bare version (`0.1.0`, never `v0.1.0`, as Obsidian and

@@ -94,7 +94,16 @@ straight away.
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) for the details. In short:
+
+- **Start from `develop`.** Fork the repository, branch from `develop`, and
+  open your pull request against `develop`.
+- **`main` is what's released.** It holds the version Obsidian installs, and
+  only the maintainer merges into it, when `develop` is ready for a release.
+- **CI must pass** on every pull request: typecheck, lint, build, tests and
+  the directory preflight.
+- **Using Claude Code or another AI assistant?** [CLAUDE.md](CLAUDE.md) holds
+  the rules it should follow here.
 
 ## Licence
 

@@ -1,11 +1,11 @@
-# Every push to main and every pull request: the plugin's own checks and the
+# Every push to main or develop and every pull request: the plugin's own checks and the
 # community directory's preflight. It needs no secret, so a fork's pull request
 # runs it exactly as the maintainer's does.
 name: Plugin CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
