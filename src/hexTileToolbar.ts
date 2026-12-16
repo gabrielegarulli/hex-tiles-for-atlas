@@ -61,7 +61,7 @@ export class HexTileToolbar {
 
   private readonly onDocPointerDown = (e: PointerEvent): void => {
     if (!this.openPopover) return;
-    if (e.target instanceof Node && this.root.contains(e.target)) return;
+    if (e.composedPath().includes(this.root)) return;
     this.openPopover = null;
     this.renderPopover();
     this.renderBar(this.handle.readState().layout !== null);
@@ -81,19 +81,19 @@ export class HexTileToolbar {
     this.position = saved.position ? { ...saved.position } : null;
     this.lastAtlasTool = handle.readState().activeTool;
 
-    this.root = document.createElement('div');
+    this.root = createDiv();
     this.root.className = 'aht-root';
 
-    this.popoverEl = document.createElement('div');
+    this.popoverEl = createDiv();
     this.popoverEl.className = 'aht-popover';
     this.root.appendChild(this.popoverEl);
 
-    this.tooltipEl = document.createElement('div');
+    this.tooltipEl = createDiv();
     this.tooltipEl.className = 'aht-tooltip';
     this.tooltipEl.setAttribute('role', 'tooltip');
     this.root.appendChild(this.tooltipEl);
 
-    this.barEl = document.createElement('div');
+    this.barEl = createDiv();
     this.barEl.className = 'aht-bar';
     this.root.appendChild(this.barEl);
 
@@ -107,7 +107,7 @@ export class HexTileToolbar {
     this.resizeObserver.observe(this.host);
     this.resizeObserver.observe(this.barEl);
 
-    document.addEventListener('pointerdown', this.onDocPointerDown);
+    this.root.ownerDocument.addEventListener('pointerdown', this.onDocPointerDown);
     window.addEventListener('pointermove', this.onWinPointerMove);
     window.addEventListener('pointerup', this.onWinPointerUp);
     window.addEventListener('pointercancel', this.onWinPointerUp);
@@ -125,7 +125,7 @@ export class HexTileToolbar {
 
     this.ensureDefaultSelection();
     this.refresh();
-    requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
       this.syncMetricsFromAtlas();
       this.applyPosition();
     });
@@ -161,12 +161,12 @@ export class HexTileToolbar {
   private showTooltip(target: HTMLElement, label: string, hint?: string): void {
     if (this.dragState || this.openPopover) return;
     this.tooltipEl.replaceChildren();
-    const titleEl = document.createElement('span');
+    const titleEl = createSpan();
     titleEl.className = 'aht-tooltip__label';
     titleEl.textContent = label;
     this.tooltipEl.appendChild(titleEl);
     if (hint) {
-      const hintEl = document.createElement('span');
+      const hintEl = createSpan();
       hintEl.className = 'aht-tooltip__hint';
       hintEl.textContent = hint;
       this.tooltipEl.appendChild(hintEl);
@@ -362,9 +362,11 @@ export class HexTileToolbar {
     this.ensureDefaultSelection();
     this.syncMetricsFromAtlas();
     this.renderBar(snap.layout !== null);
-    const activeEl = document.activeElement;
-    const typingInPopover = activeEl instanceof HTMLInputElement
-      && (activeEl.type === 'number' || activeEl.type === 'search' || activeEl.type === 'text')
+    const activeEl = this.root.ownerDocument.activeElement;
+    // By tag name: `instanceof HTMLInputElement` fails for an input in a popout
+    // window, and Obsidian's cross-window `instanceOf` is deprecated.
+    const inputType = activeEl?.tagName === 'INPUT' ? (activeEl.getAttribute('type') ?? 'text') : null;
+    const typingInPopover = (inputType === 'number' || inputType === 'search' || inputType === 'text')
       && this.popoverEl.contains(activeEl);
     if (!typingInPopover) this.renderPopover();
     this.applyPosition();
@@ -392,7 +394,7 @@ export class HexTileToolbar {
     this.barEl.replaceChildren();
 
     // Drag grip handle
-    const grip = document.createElement('button');
+    const grip = createEl('button');
     grip.type = 'button';
     grip.className = 'aht-grip';
     grip.setAttribute('aria-label', 'Move toolbar');
@@ -419,14 +421,14 @@ export class HexTileToolbar {
       () => this.toggleMode('erase'),
     );
 
-    const fogBtn = document.createElement('button');
+    const fogBtn = createEl('button');
     fogBtn.type = 'button';
     fogBtn.className = `aht-btn aht-fog-btn${revealing ? ' is-active' : (this.openPopover === 'fog' ? ' aht-choice is-active' : '')}${fogOn ? ' is-fog-on' : ''}`;
     fogBtn.setAttribute('aria-label', 'Fog of War & Reveal');
     fogBtn.disabled = !hasHexGrid;
     setIcon(fogBtn, fogOn ? 'cloud' : 'cloud-off');
     if (fogOn && !revealing) {
-      const dot = document.createElement('span');
+      const dot = createSpan();
       dot.className = 'aht-fog-dot';
       dot.setAttribute('aria-hidden', 'true');
       fogBtn.appendChild(dot);
@@ -447,12 +449,12 @@ export class HexTileToolbar {
     this.barEl.append(paintBtn, eraseBtn, fogBtn, this.makeGroupBreak());
 
     // Tile Palette trigger
-    const paletteBtn = document.createElement('button');
+    const paletteBtn = createEl('button');
     paletteBtn.type = 'button';
     paletteBtn.className = `aht-btn aht-choice aht-swatch-btn${this.openPopover === 'palette' ? ' is-active' : ''}`;
     paletteBtn.setAttribute('aria-label', selectedEntry ? `Tile palette: ${selectedEntry.name}` : 'Tile palette');
     if (selectedEntry) {
-      const img = document.createElement('img');
+      const img = createEl('img');
       img.src = selectedEntry.url;
       img.alt = '';
       paletteBtn.appendChild(img);
@@ -469,7 +471,7 @@ export class HexTileToolbar {
     });
 
     // Scale trigger
-    const scaleBtn = document.createElement('button');
+    const scaleBtn = createEl('button');
     scaleBtn.type = 'button';
     scaleBtn.className = `aht-btn aht-choice aht-scale-btn${this.openPopover === 'scale' ? ' is-active' : ''}`;
     scaleBtn.setAttribute('aria-label', `Tile scale: ${this.prefs.scale.toFixed(2)}x`);
@@ -568,15 +570,15 @@ export class HexTileToolbar {
   private renderPalettePopover(): void {
     const { folders, byFolder } = collectVaultFolders(this.app);
 
-    const folderLabel = document.createElement('label');
+    const folderLabel = createEl('label');
     folderLabel.className = 'aht-field';
-    const labelText = document.createElement('span');
+    const labelText = createSpan();
     labelText.className = 'aht-label';
     labelText.textContent = 'Tile folder';
-    const select = document.createElement('select');
+    const select = createEl('select');
     select.className = 'aht-select';
     for (const dir of folders) {
-      const opt = document.createElement('option');
+      const opt = createEl('option');
       opt.value = dir;
       opt.textContent = dir || '/';
       if (dir === this.prefs.folder) opt.selected = true;
@@ -591,13 +593,13 @@ export class HexTileToolbar {
     });
     folderLabel.append(labelText, select);
 
-    const search = document.createElement('input');
+    const search = createEl('input');
     search.type = 'search';
     search.className = 'aht-search';
     search.placeholder = 'Filter tiles…';
     search.value = this.searchQuery;
 
-    const grid = document.createElement('div');
+    const grid = createDiv();
     grid.className = 'aht-grid';
 
     const renderTiles = (): void => {
@@ -605,22 +607,22 @@ export class HexTileToolbar {
       const q = this.searchQuery.trim().toLowerCase();
       const list = (byFolder.get(this.prefs.folder) ?? []).filter((t) => !q || t.name.toLowerCase().includes(q));
       if (list.length === 0) {
-        const empty = document.createElement('div');
+        const empty = createDiv();
         empty.className = 'aht-empty';
         empty.textContent = 'No PNG or WebP images found in this folder.';
         grid.appendChild(empty);
         return;
       }
       for (const tile of list) {
-        const btn = document.createElement('button');
+        const btn = createEl('button');
         btn.type = 'button';
         btn.className = `aht-swatch${tile.path === this.prefs.imagePath ? ' is-selected' : ''}`;
         btn.setAttribute('aria-label', tile.name);
-        const img = document.createElement('img');
+        const img = createEl('img');
         img.src = tile.url;
         img.alt = tile.name;
         img.loading = 'lazy';
-        const caption = document.createElement('span');
+        const caption = createSpan();
         caption.className = 'aht-swatch-name';
         caption.textContent = tile.name;
         btn.append(img, caption);
@@ -648,23 +650,23 @@ export class HexTileToolbar {
     const scopeKey = this.currentScopeKey();
     const hasTiles = scopeKey ? this.store.getTiles(scopeKey).length > 0 : false;
 
-    const wrap = document.createElement('div');
+    const wrap = createDiv();
     wrap.className = 'aht-scale-panel';
 
-    const label = document.createElement('span');
+    const label = createSpan();
     label.className = 'aht-label';
     label.textContent = 'Tile scale';
 
-    const row = document.createElement('div');
+    const row = createDiv();
     row.className = 'aht-scale-row';
 
-    const minusBtn = document.createElement('button');
+    const minusBtn = createEl('button');
     minusBtn.type = 'button';
     minusBtn.className = 'aht-step-btn';
     minusBtn.setAttribute('aria-label', 'Decrease scale by 0.01');
     setIcon(minusBtn, 'minus');
 
-    const input = document.createElement('input');
+    const input = createEl('input');
     input.type = 'number';
     input.className = 'aht-scale-input';
     input.setAttribute('aria-label', 'Tile scale');
@@ -673,7 +675,7 @@ export class HexTileToolbar {
     input.step = String(HEX_TILE_SCALE_RANGE.step);
     input.value = this.prefs.scale.toFixed(2);
 
-    const plusBtn = document.createElement('button');
+    const plusBtn = createEl('button');
     plusBtn.type = 'button';
     plusBtn.className = 'aht-step-btn';
     plusBtn.setAttribute('aria-label', 'Increase scale by 0.01');
@@ -698,10 +700,10 @@ export class HexTileToolbar {
 
     row.append(minusBtn, input, plusBtn);
 
-    const presets = document.createElement('div');
+    const presets = createDiv();
     presets.className = 'aht-presets';
     for (const preset of SCALE_PRESETS) {
-      const btn = document.createElement('button');
+      const btn = createEl('button');
       btn.type = 'button';
       btn.className = `aht-preset-btn${Math.abs(this.prefs.scale - preset) < 0.005 ? ' is-selected' : ''}`;
       btn.textContent = `${preset.toFixed(2)}×`;
@@ -711,7 +713,7 @@ export class HexTileToolbar {
       presets.appendChild(btn);
     }
 
-    const applyBtn = document.createElement('button');
+    const applyBtn = createEl('button');
     applyBtn.type = 'button';
     applyBtn.className = 'aht-apply-btn';
     applyBtn.textContent = 'Apply scale to all placed tiles';
@@ -735,7 +737,7 @@ export class HexTileToolbar {
     const revealedCount = scopeKey ? Object.keys(this.store.getRevealedSet(scopeKey)).length : 0;
     const savedPrefs = this.store.getPreferences();
 
-    const wrap = document.createElement('div');
+    const wrap = createDiv();
     wrap.className = 'aht-fog-panel';
 
     const fogRow = this.makeToggleRow(
@@ -764,10 +766,10 @@ export class HexTileToolbar {
       !fogOn,
     );
 
-    const actions = document.createElement('div');
+    const actions = createDiv();
     actions.className = 'aht-fog-actions';
 
-    const hideAllBtn = document.createElement('button');
+    const hideAllBtn = createEl('button');
     hideAllBtn.type = 'button';
     hideAllBtn.className = 'aht-preset-btn';
     hideAllBtn.textContent = 'Hide all hexes';
@@ -776,7 +778,7 @@ export class HexTileToolbar {
       if (scopeKey) this.store.hideAll(scopeKey);
     });
 
-    const revealAllBtn = document.createElement('button');
+    const revealAllBtn = createEl('button');
     revealAllBtn.type = 'button';
     revealAllBtn.className = 'aht-preset-btn';
     revealAllBtn.textContent = 'Reveal all hexes';
@@ -787,7 +789,7 @@ export class HexTileToolbar {
 
     actions.append(hideAllBtn, revealAllBtn);
 
-    const revealToolBtn = document.createElement('button');
+    const revealToolBtn = createEl('button');
     revealToolBtn.type = 'button';
     revealToolBtn.className = 'aht-apply-btn';
     revealToolBtn.textContent = revealing ? 'Stop revealing hexes' : 'Reveal hexes (click / drag · Alt re-hides)';
@@ -852,27 +854,27 @@ export class HexTileToolbar {
     destructive: boolean,
     onConfirm: () => void,
   ): void {
-    const wrap = document.createElement('div');
+    const wrap = createDiv();
     wrap.className = 'aht-confirm-panel';
 
-    const heading = document.createElement('div');
+    const heading = createDiv();
     heading.className = 'aht-confirm-title';
     heading.textContent = title;
 
-    const body = document.createElement('div');
+    const body = createDiv();
     body.className = 'aht-confirm-body';
     body.textContent = description;
 
-    const actions = document.createElement('div');
+    const actions = createDiv();
     actions.className = 'aht-confirm-actions';
 
-    const noBtn = document.createElement('button');
+    const noBtn = createEl('button');
     noBtn.type = 'button';
     noBtn.className = 'aht-preset-btn';
     noBtn.textContent = 'No';
     noBtn.addEventListener('click', () => this.closePopover());
 
-    const yesBtn = document.createElement('button');
+    const yesBtn = createEl('button');
     yesBtn.type = 'button';
     yesBtn.className = destructive ? 'aht-danger-btn' : 'aht-apply-btn';
     yesBtn.textContent = yesLabel;
@@ -890,24 +892,24 @@ export class HexTileToolbar {
     onChange: (next: boolean) => void,
     disabled = false,
   ): HTMLButtonElement {
-    const row = document.createElement('button');
+    const row = createEl('button');
     row.type = 'button';
     row.role = 'switch';
     row.className = `aht-toggle-row${disabled ? ' is-disabled' : ''}`;
     row.setAttribute('aria-checked', String(checked));
     row.disabled = disabled;
 
-    const text = document.createElement('span');
+    const text = createSpan();
     text.className = 'aht-toggle-text';
-    const main = document.createElement('span');
+    const main = createSpan();
     main.className = 'aht-toggle-title';
     main.textContent = title;
-    const sub = document.createElement('span');
+    const sub = createSpan();
     sub.className = 'aht-toggle-hint';
     sub.textContent = hint;
     text.append(main, sub);
 
-    const pill = document.createElement('span');
+    const pill = createSpan();
     pill.className = `aht-switch${checked ? ' is-on' : ''}`;
     pill.setAttribute('aria-hidden', 'true');
 
@@ -938,7 +940,7 @@ export class HexTileToolbar {
     onClick: () => void,
     choiceActive = false,
   ): HTMLButtonElement {
-    const btn = document.createElement('button');
+    const btn = createEl('button');
     btn.type = 'button';
     btn.className = `aht-btn${active ? ' is-active' : (choiceActive ? ' aht-choice is-active' : '')}`;
     btn.setAttribute('aria-label', label);
@@ -950,7 +952,7 @@ export class HexTileToolbar {
   }
 
   private makeGroupBreak(): HTMLSpanElement {
-    const spacer = document.createElement('span');
+    const spacer = createSpan();
     spacer.className = 'aht-group-break';
     spacer.setAttribute('aria-hidden', 'true');
     return spacer;
@@ -959,7 +961,7 @@ export class HexTileToolbar {
   destroy(): void {
     this.setActive(false);
     this.resizeObserver.disconnect();
-    document.removeEventListener('pointerdown', this.onDocPointerDown);
+    this.root.ownerDocument.removeEventListener('pointerdown', this.onDocPointerDown);
     window.removeEventListener('pointermove', this.onWinPointerMove);
     window.removeEventListener('pointerup', this.onWinPointerUp);
     window.removeEventListener('pointercancel', this.onWinPointerUp);

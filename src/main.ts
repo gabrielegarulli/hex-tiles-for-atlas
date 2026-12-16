@@ -16,7 +16,7 @@ interface MountedView {
 export default class AtlasHexTilesPlugin extends Plugin {
   private store!: HexTileStore;
   private readonly mounted = new Map<WorkspaceLeaf, MountedView>();
-  private scanTimer: ReturnType<typeof setInterval> | null = null;
+  private scanTimer: number | null = null;
 
   async onload(): Promise<void> {
     const saved: unknown = await this.loadData();
@@ -67,13 +67,13 @@ export default class AtlasHexTilesPlugin extends Plugin {
     this.registerDomEvent(window, 'keydown', (e) => this.handleKeydown(e));
 
     // Poll briefly so maps whose Pixi viewport finishes initializing asynchronously still attach.
-    this.scanTimer = setInterval(() => this.syncViews(), 1200);
+    this.scanTimer = window.setInterval(() => this.syncViews(), 1200);
     this.app.workspace.onLayoutReady(() => this.syncViews());
   }
 
   onunload(): void {
     if (this.scanTimer !== null) {
-      clearInterval(this.scanTimer);
+      window.clearInterval(this.scanTimer);
       this.scanTimer = null;
     }
     for (const leaf of Array.from(this.mounted.keys())) {

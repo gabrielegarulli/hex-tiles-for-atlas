@@ -155,7 +155,7 @@ export class HexTileStore {
   private readonly past: HistoryEntry[] = [];
   private readonly future: HistoryEntry[] = [];
   private readonly listeners = new Set<() => void>();
-  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveTimer: number | null = null;
 
   constructor(
     initialData: unknown,
@@ -443,7 +443,7 @@ export class HexTileStore {
 
   flushSave(): void {
     if (this.saveTimer !== null) {
-      clearTimeout(this.saveTimer);
+      window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     void this.persist(this.data);
@@ -487,8 +487,8 @@ export class HexTileStore {
 
   private notifyAndSave(): void {
     for (const listener of this.listeners) listener();
-    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
+    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
       void this.persist(this.data);
     }, 250);

@@ -35,9 +35,11 @@ pass before a merge.
   default (the built-in fog), it draws it in code (`src/fogAssets.ts`).
 - **Keep to what Obsidian's directory accepts.** `npm run lint` runs
   [eslint-plugin-obsidianmd](https://github.com/obsidianmd/eslint-plugin)'s
-  recommended rules, the same ones the directory reviews a release with. Use
-  `createEl`/`createDiv`, CSS classes and `setCssProps` for CSS variables,
-  rather than inline styles.
+  recommended rules, the same ones the directory reviews a release with, and
+  fails on its warnings too, since the plugin's public page lists each one as
+  a "Risk". Use `createEl`/`createDiv`, CSS classes and `setCssProps` for CSS
+  variables rather than inline styles, `window.setTimeout` rather than
+  `setTimeout`, and `activeDocument` rather than `document`.
 
 ## Building and checking
 
