@@ -87,5 +87,8 @@ a test vault").
 | `src/hexTileToolbar.ts` | The toolbar and its popovers |
 | `src/tileStore.ts` | Saved tiles, fog, undo/redo and preferences, per scene and level |
 | `src/fogAssets.ts` | Lists the fog folder's images, and draws the built-in clouds |
-| `src/settingsTab.ts` | The settings tab: fog image folder and cloud size |
+| `src/pathMatcher.ts` | Predefined 12 path shapes, edge-mask analysis, and full D6 junction solver |
+| `src/pathAssets.ts` | Lists road/river vault folders, composites recipes, and draws built-in paths |
+| `src/pathMappingPanel.ts` | Renders the Roads & Rivers predefined shape links and scale popover |
+| `src/settingsTab.ts` | The settings tab: fog, road and river image folders and cloud size |
 | `scripts/preflight.mjs` | The community directory's checks, run in CI |
