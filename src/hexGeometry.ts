@@ -99,18 +99,121 @@ export function axialKey(hex: AxialCoord): string {
   return `${hex.q},${hex.r}`;
 }
 
-const AXIAL_DIRECTIONS: readonly AxialCoord[] = [
-  { q: 1, r: 0 },
-  { q: 1, r: -1 },
+/**
+ * The six axial neighbor deltas in clockwise edge order:
+ * - flat-top (`hex-horizontal`): 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
+ * - pointy-top (`hex-vertical`): 0=NW, 1=NE, 2=E, 3=SE, 4=SW, 5=W
+ */
+export const HEX_EDGE_DELTAS: readonly AxialCoord[] = [
   { q: 0, r: -1 },
-  { q: -1, r: 0 },
-  { q: -1, r: 1 },
+  { q: 1, r: -1 },
+  { q: 1, r: 0 },
   { q: 0, r: 1 },
+  { q: -1, r: 1 },
+  { q: -1, r: 0 },
 ];
 
-/** The six immediate axial neighbors of `hex`. */
+/** The six immediate axial neighbors of `hex`, in `HEX_EDGE_DELTAS` order. */
 export function hexNeighbors(hex: AxialCoord): AxialCoord[] {
-  return AXIAL_DIRECTIONS.map((d) => ({ q: hex.q + d.q, r: hex.r + d.r }));
+  return HEX_EDGE_DELTAS.map((d) => ({ q: hex.q + d.q, r: hex.r + d.r }));
+}
+
+/** Edge direction index (`0..5`) from `from` to immediate neighbor `to`, or `null` if not adjacent. */
+export function edgeDirection(from: AxialCoord, to: AxialCoord): number | null {
+  const dq = to.q - from.q;
+  const dr = to.r - from.r;
+  for (let i = 0; i < HEX_EDGE_DELTAS.length; i++) {
+    const d = HEX_EDGE_DELTAS[i]!;
+    if (d.q === dq && d.r === dr) return i;
+  }
+  return null;
+}
+
+/** Opposite edge direction index (`0..5`) across a shared hex boundary. */
+export function oppositeDirection(dir: number): number {
+  return (dir + 3) % 6;
+}
+
+/** Angle in radians from hex center to the midpoint of edge `dir` (`0..5`). */
+export function edgeAngle(orientation: HexOrientation, dir: number): number {
+  const start = orientation === 'flat' ? -Math.PI / 2 : (-2 * Math.PI) / 3;
+  return start + (Math.PI / 3) * dir;
+}
+
+/** Transforms a 6-bit edge mask under a horizontal mirror (`scaleX = -1`). */
+export function flipEdgeMaskX(mask: number, orientation: HexOrientation): number {
+  let out = 0;
+  for (let d = 0; d < 6; d++) {
+    if ((mask & (1 << d)) === 0) continue;
+    const mapped = orientation === 'flat' ? (6 - d) % 6 : (7 - d) % 6;
+    out |= 1 << mapped;
+  }
+  return out;
+}
+
+/** Transforms a 6-bit edge mask under a vertical mirror (`scaleY = -1`). */
+export function flipEdgeMaskY(mask: number, orientation: HexOrientation): number {
+  let out = 0;
+  for (let d = 0; d < 6; d++) {
+    if ((mask & (1 << d)) === 0) continue;
+    const mapped = orientation === 'flat' ? (9 - d) % 6 : (10 - d) % 6;
+    out |= 1 << mapped;
+  }
+  return out;
+}
+
+/** Rotates a 6-bit edge mask clockwise by `steps` 60° increments (`0..5`). */
+export function rotateEdgeMask(mask: number, steps: number): number {
+  const s = ((steps % 6) + 6) % 6;
+  if (s === 0) return mask & 63;
+  let out = 0;
+  for (let d = 0; d < 6; d++) {
+    if ((mask & (1 << d)) === 0) continue;
+    out |= 1 << ((d + s) % 6);
+  }
+  return out;
+}
+
+/** Axial grid distance (minimum number of hex steps) between `a` and `b`. */
+export function hexDistance(a: AxialCoord, b: AxialCoord): number {
+  const dq = a.q - b.q;
+  const dr = a.r - b.r;
+  const ds = -dq - dr;
+  return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(ds));
+}
+
+function roundCube(fq: number, fr: number, fs: number): AxialCoord {
+  let q = Math.round(fq);
+  let r = Math.round(fr);
+  const s = Math.round(fs);
+  const qDiff = Math.abs(q - fq);
+  const rDiff = Math.abs(r - fr);
+  const sDiff = Math.abs(s - fs);
+  if (qDiff > rDiff && qDiff > sDiff) q = -r - s;
+  else if (rDiff > sDiff) r = -q - s;
+  return { q: q + 0, r: r + 0 };
+}
+
+/**
+ * Contiguous chain of adjacent hexes from `a` to `b` (inclusive), used so fast
+ * pointer drags never skip intermediate hexes when drawing roads or rivers.
+ */
+export function hexLine(a: AxialCoord, b: AxialCoord): AxialCoord[] {
+  const n = hexDistance(a, b);
+  if (n === 0) return [{ q: a.q, r: a.r }];
+  // Tiny deterministic nudge breaks ties consistently on hex-edge midpoints.
+  const aq = a.q + 1e-6;
+  const ar = a.r + 2e-6;
+  const as = -a.q - a.r - 3e-6;
+  const bq = b.q + 1e-6;
+  const br = b.r + 2e-6;
+  const bs = -b.q - b.r - 3e-6;
+  const out: AxialCoord[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    out.push(roundCube(aq + (bq - aq) * t, ar + (br - ar) * t, as + (bs - as) * t));
+  }
+  return out;
 }
 
 /** Deterministic cloud variant index (`0..variantCount-1`) for `(q, r)`. */
@@ -158,6 +261,14 @@ export function hexTileSpriteSize(
 /** Top-to-bottom painter's z-index so lower tiles draw over upper tiles' 3D lips. */
 export function hexTileZIndex(center: Point): number {
   return Math.round(center.y * 100) * 10_000 + Math.round(center.x);
+}
+
+/**
+ * Per-hex sublayer z-index inside the shared Y-sorted tile container:
+ * `0` = terrain tile, `1` = river overlay (over terrain), `2` = road overlay (over river & terrain).
+ */
+export function hexLayerZIndex(center: Point, sublayer: 0 | 1 | 2): number {
+  return hexTileZIndex(center) * 4 + sublayer;
 }
 
 /** Every axial hex coordinate whose center falls within `rect` (for Fill all hexes). */
