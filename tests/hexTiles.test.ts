@@ -430,6 +430,37 @@ describe('pathAssets edge detector & recipe solver', () => {
     expect(analysis.autoScale!).toBeGreaterThan(1.85);
     expect(analysis.autoScale!).toBeLessThan(2.05);
   });
+
+  it('mirrors folder art in its own orientation when it differs from the grid', () => {
+    // compositePathRecipe flips a piece in the image's frame, then rotates it (plus ±30°,
+    // which keeps edge indices). So a piece lands on the grid at this mask:
+    const drawnMask = (mask: number, flipX: boolean, flipY: boolean, steps: number, art: 'flat' | 'pointy'): number => {
+      let m = mask;
+      if (flipX) m = flipEdgeMaskX(m, art);
+      if (flipY) m = flipEdgeMaskY(m, art);
+      return rotateEdgeMask(m, steps);
+    };
+    const pairs = [
+      ['flat', 'pointy'],
+      ['pointy', 'flat'],
+    ] as const;
+    for (const [art, grid] of pairs) {
+      const entries: PathCatalogEntry[] = [
+        { id: 'end-ne', mask: 2 },
+        { id: 'bend', mask: 2 | 4 },
+        { id: 'branch', mask: 1 | 2 | 16 },
+      ];
+      const masksById = new Map(entries.map((e) => [e.id, e.mask]));
+      const recipes = buildPathRecipes(entries, art, undefined, grid);
+      for (let target = 1; target < 64; target++) {
+        for (const recipe of recipes.get(target) ?? []) {
+          let union = 0;
+          for (const p of recipe) union |= drawnMask(masksById.get(p.id)!, p.flipX, p.flipY, p.rotateSteps, art);
+          expect(union, `${art} art on ${grid} grid, mask ${target}`).toBe(target);
+        }
+      }
+    }
+  });
 });
 
 describe('HexTileStore road & river layers', () => {

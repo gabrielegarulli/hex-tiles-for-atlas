@@ -289,11 +289,17 @@ function expandBindingCandidates(
  * 3. Vertical / 180° mirror (`tier 2/3`) folder tiles.
  * 4. 60° rotated (`tier 4`) & flipped+rotated (`tier 5`) folder tiles — allows minimal 5-tile packs!
  * 5. Multi-piece overlay composition (2-piece preferred, then greedy) for uncovered junctions.
+ *
+ * `orientation` is the folder artwork's own orientation: a piece is mirrored in the
+ * image's frame before any ±30° turn onto the grid, so folder mirrors must use it.
+ * `bindingOrientation` (default `orientation`) is the grid's orientation, which
+ * user bindings are aligned to.
  */
 export function buildPathRecipes(
   entries: readonly PathCatalogEntry[],
   orientation: HexOrientation,
   bindings?: Readonly<PathShapeMap>,
+  bindingOrientation: HexOrientation = orientation,
 ): Map<number, readonly PathRecipe[]> {
   const sortedEntries = [...entries]
     .filter((e) => (e.mask & 63) !== 0)
@@ -312,7 +318,7 @@ export function buildPathRecipes(
         binding.imagePath,
         binding.rotation ?? 0,
         binding.flipX === true,
-        orientation,
+        bindingOrientation,
       );
       for (const cand of expanded) {
         pinnedByMask.set(cand.mask, cand);

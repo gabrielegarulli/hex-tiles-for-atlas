@@ -500,6 +500,8 @@ export class HexTileLayer {
     )
       .then((decoded) => {
         if (this.destroyed || bank.loadingSource !== source) return;
+        // Done loading before the sync and listeners below run, so the toolbar sees `ready`.
+        bank.loadingSource = null;
         const valid = decoded.filter(
           (item): item is { path: string; canvas: HTMLCanvasElement } => item !== null,
         );
@@ -552,7 +554,8 @@ export class HexTileLayer {
           if (list[0]?.length === 1) bank.pinnedMasks.add(mask);
         }
 
-        const recipes = buildPathRecipes(entries, orientation, validMappings);
+        // Folder pieces are mirrored in the artwork's own frame, then turned onto the grid.
+        const recipes = buildPathRecipes(entries, analysis.assetOrientation, validMappings, orientation);
         if (recipes.size === 0) {
           bank.usingBuiltIn = true;
         } else {
