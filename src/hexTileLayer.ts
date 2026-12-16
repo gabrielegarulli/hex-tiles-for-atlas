@@ -349,7 +349,7 @@ export class HexTileLayer {
     const res = 2;
     const w = Math.max(16, Math.ceil(extent.width * res));
     const h = Math.max(16, Math.ceil(extent.height * res));
-    const canvas = document.createElement('canvas');
+    const canvas = createEl('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
@@ -371,7 +371,7 @@ export class HexTileLayer {
     });
     ctx.closePath();
 
-    const accent = getComputedStyle(document.body).getPropertyValue('--interactive-accent').trim() || '#7c3aed';
+    const accent = getComputedStyle(activeDocument.body).getPropertyValue('--interactive-accent').trim() || '#7c3aed';
     const colors: Record<HoverKind, { stroke: string; fill: string }> = {
       paint: { stroke: accent, fill: 'rgba(124, 58, 237, 0.18)' },
       erase: { stroke: '#ef4444', fill: 'rgba(239, 68, 68, 0.24)' },

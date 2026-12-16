@@ -33,8 +33,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      # eslint-plugin-obsidianmd's recommended config: what Obsidian's
-      # directory review fails a release on.
+      # eslint-plugin-obsidianmd's recommended config, with what Obsidian's
+      # directory review fails a release on and what its page counts as a
+      # Risk both as errors. See eslint.config.mjs.
       - name: Lint
         run: npm run lint
 

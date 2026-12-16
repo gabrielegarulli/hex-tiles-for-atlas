@@ -149,7 +149,7 @@ export class HexTileController {
             this.store.removeTiles(scopeKey, [hex]);
           }
           this.suppressNextContextMenu = true;
-          setTimeout(() => { this.suppressNextContextMenu = false; }, 100);
+          window.setTimeout(() => { this.suppressNextContextMenu = false; }, 100);
         }
       }
     }
