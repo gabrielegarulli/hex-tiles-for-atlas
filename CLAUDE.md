@@ -27,13 +27,22 @@ bundled by esbuild, tested with Vitest. Desktop only.
    (`src/fogAssets.ts`). `npm run preflight` fails on any image file.
 2. **Obsidian's directory rules are the lint.** `npm run lint` runs
    `eslint-plugin-obsidianmd`'s recommended config, which is what the
-   directory reviews a release with. Don't disable a rule to get past it. In
+   directory reviews a release with, and makes every rule its public page
+   counts as a "Risk" an error too. Don't disable a rule to get past it. In
    particular:
    - no `element.style.x = …`: use a CSS class, or `setCssProps` for a CSS
      variable;
-   - no `innerHTML`; build DOM with `createEl` / `createDiv` / `createSpan`;
+   - no `document.createElement` or `innerHTML`: build DOM with `createEl` /
+     `createDiv` / `createSpan`;
+   - `window.setTimeout`, `window.setInterval`, `window.requestAnimationFrame`
+     (and their `clear…`), not the bare globals;
+   - `activeDocument`, or an element's `ownerDocument`, not `document`;
+   - no `instanceof` on DOM classes (it fails in popout windows): compare
+     `tagName`, or use `composedPath()` for event targets;
    - no `any` flowing into assignments or member access: type it, or narrow
-     `unknown`.
+     `unknown`;
+   - settings go in `getSettingDefinitions()` (`src/settingsTab.ts`), which
+     `display()` draws on Obsidian before 1.13.
 3. **No network requests**, no `eval`, no `child_process`. The README promises
    the plugin makes none.
 4. **Don't change the version** in `manifest.json`, `package.json` or
