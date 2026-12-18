@@ -1,18 +1,31 @@
 import { TFile, TFolder, type App } from 'obsidian';
-import { edgeAngle } from './hexGeometry';
+import { edgeAngle, edgeCount, fullEdgeMask } from './hexGeometry';
 import {
+  ALL_PATH_SHAPES,
   analyzePathPack,
   buildPathRecipes,
   compareNatural,
   detectPathEdgeMasks,
   PATH_SHAPES,
+  pathShapesForOrientation,
+  SQUARE_PATH_SHAPES,
   type AlphaBitmap,
   type PathPackAnalysis,
   type PathRecipe,
 } from './pathMatcher';
-import type { HexOrientation, PathKind } from './types';
+import type { GridOrientation, PathKind } from './types';
 
-export { analyzePathPack, buildPathRecipes, detectPathEdgeMasks, PATH_SHAPES, type PathPackAnalysis, type PathRecipe };
+export {
+  ALL_PATH_SHAPES,
+  analyzePathPack,
+  buildPathRecipes,
+  detectPathEdgeMasks,
+  PATH_SHAPES,
+  pathShapesForOrientation,
+  SQUARE_PATH_SHAPES,
+  type PathPackAnalysis,
+  type PathRecipe,
+};
 
 const IMAGE_FILE_RE = /\.(png|webp|jpe?g|avif)$/i;
 
@@ -70,19 +83,23 @@ export function canvasToAlphaBitmap(canvas: HTMLCanvasElement): AlphaBitmap | nu
 }
 
 /**
- * Renders a `PathRecipe` (1 or more pieces with optional mirroring, 60° rotation,
- * and optional ±30° orientation adaptation) onto a single offscreen canvas.
+ * Renders a `PathRecipe` (1 or more pieces with optional mirroring, 60°/90° rotation,
+ * and optional ±30° hex orientation adaptation) onto a single offscreen canvas.
  */
 export function compositePathRecipe(
   recipe: PathRecipe,
   canvases: ReadonlyMap<string, HTMLCanvasElement>,
   extraAngleRad = 0,
+  orientation: GridOrientation = 'flat',
 ): HTMLCanvasElement | null {
   if (recipe.length === 0) return null;
   const first = canvases.get(recipe[0]!.id);
   if (!first) return null;
 
-  const swapDims = Math.abs(extraAngleRad) > 0.1;
+  const stepAngle = orientation === 'square' ? Math.PI / 2 : Math.PI / 3;
+  const swapDims = orientation === 'square'
+    ? (recipe.length === 1 && recipe[0]!.rotateSteps % 2 === 1)
+    : Math.abs(extraAngleRad) > 0.1;
   const srcW = first.width;
   const srcH = first.height;
   const outW = swapDims ? srcH : srcW;
@@ -96,7 +113,7 @@ export function compositePathRecipe(
   for (const piece of recipe) {
     const src = canvases.get(piece.id);
     if (!src) continue;
-    const totalAngle = (piece.rotateSteps * Math.PI) / 3 + extraAngleRad;
+    const totalAngle = piece.rotateSteps * stepAngle + extraAngleRad;
     ctx.save();
     ctx.translate(outW / 2, outH / 2);
     if (totalAngle !== 0) ctx.rotate(totalAngle);
@@ -109,19 +126,20 @@ export function compositePathRecipe(
 }
 
 /**
- * Draws a crisp procedural road or river overlay on a full-hex canvas (`scale = 1`)
+ * Draws a crisp procedural road or river overlay on a full-cell canvas (`scale = 1`)
  * when the user has not configured a folder of road/river artwork yet.
  */
 export function drawBuiltInPath(
   kind: PathKind,
   mask: number,
-  orientation: HexOrientation,
+  orientation: GridOrientation,
 ): HTMLCanvasElement | null {
-  const bits = mask & 63;
+  const n = edgeCount(orientation);
+  const bits = mask & fullEdgeMask(orientation);
   if (bits === 0) return null;
 
-  const width = orientation === 'flat' ? 224 : 194;
-  const height = orientation === 'flat' ? 194 : 224;
+  const width = orientation === 'square' ? 200 : orientation === 'flat' ? 224 : 194;
+  const height = orientation === 'square' ? 200 : orientation === 'flat' ? 194 : 224;
   const canvas = createEl('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -133,7 +151,7 @@ export function drawBuiltInPath(
   const apothem = Math.min(cx, cy);
 
   const endpoints: Array<{ x: number; y: number }> = [];
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     if ((bits & (1 << d)) === 0) continue;
     const ang = edgeAngle(orientation, d);
     endpoints.push({

@@ -1,14 +1,14 @@
 import { setIcon, TFile, type App } from 'obsidian';
-import { clampScale, edgeAngle, HEX_TILE_SCALE_RANGE } from './hexGeometry';
+import { clampScale, edgeAngle, edgeCount, fullEdgeMask, HEX_TILE_SCALE_RANGE } from './hexGeometry';
 import type { PathBankSummary } from './hexTileLayer';
-import { listPathImages, PATH_SHAPES, resolvePathFolder } from './pathAssets';
+import { listPathImages, pathShapesForOrientation, resolvePathFolder } from './pathAssets';
 import { compareNatural, type PathShapeDefinition } from './pathMatcher';
 import {
   DEFAULT_RIVER_FOLDER,
   DEFAULT_ROAD_FOLDER,
   type HexTileStore,
 } from './tileStore';
-import type { HexOrientation, PathKind, PathScaleMode } from './types';
+import type { GridOrientation, PathKind, PathScaleMode } from './types';
 
 export interface VaultImageOption {
   readonly path: string;
@@ -21,7 +21,7 @@ export interface PathMappingPanelContext {
   readonly store: HexTileStore;
   readonly kind: PathKind;
   readonly tileFolder: string;
-  readonly orientation: HexOrientation;
+  readonly orientation: GridOrientation;
   readonly scopeKey: string | null;
   readonly folders: readonly string[];
   readonly byFolder: ReadonlyMap<string, readonly VaultImageOption[]>;
@@ -41,8 +41,8 @@ function urlForPath(app: App, path: string): string | null {
   return file instanceof TFile ? app.vault.getResourcePath(file) : null;
 }
 
-/** Builds a tiny inline SVG diagram showing the hex outline and connected edges for `shape`. */
-function buildShapeDiagramSvg(shape: PathShapeDefinition, orientation: HexOrientation, kind: PathKind): SVGSVGElement {
+/** Builds a tiny inline SVG diagram showing the cell outline and connected edges for `shape`. */
+function buildShapeDiagramSvg(shape: PathShapeDefinition, orientation: GridOrientation, kind: PathKind): SVGSVGElement {
   const svg = createSvg('svg', {
     cls: ['aht-shape-svg', `is-${kind}`],
     attr: { viewBox: '0 0 32 32', width: '28', height: '28', 'aria-hidden': 'true' },
@@ -50,18 +50,33 @@ function buildShapeDiagramSvg(shape: PathShapeDefinition, orientation: HexOrient
 
   const cx = 16;
   const cy = 16;
-  const radius = 13.5;
-  const startAngle = orientation === 'pointy' ? -Math.PI / 2 : 0;
-  const pts: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    const a = startAngle + (Math.PI / 3) * i;
-    pts.push(`${(cx + radius * Math.cos(a)).toFixed(1)},${(cy + radius * Math.sin(a)).toFixed(1)}`);
-  }
-  svg.appendChild(createSvg('polygon', { cls: 'aht-shape-hex', attr: { points: pts.join(' ') } }));
+  const n = edgeCount(orientation);
+  let apothem: number;
 
-  const apothem = (radius * Math.sqrt(3)) / 2;
+  if (orientation === 'square') {
+    const half = 12;
+    apothem = half;
+    const pts = [
+      `${(cx - half).toFixed(1)},${(cy - half).toFixed(1)}`,
+      `${(cx + half).toFixed(1)},${(cy - half).toFixed(1)}`,
+      `${(cx + half).toFixed(1)},${(cy + half).toFixed(1)}`,
+      `${(cx - half).toFixed(1)},${(cy + half).toFixed(1)}`,
+    ];
+    svg.appendChild(createSvg('polygon', { cls: 'aht-shape-hex', attr: { points: pts.join(' ') } }));
+  } else {
+    const radius = 13.5;
+    apothem = (radius * Math.sqrt(3)) / 2;
+    const startAngle = orientation === 'pointy' ? -Math.PI / 2 : 0;
+    const pts: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const a = startAngle + (Math.PI / 3) * i;
+      pts.push(`${(cx + radius * Math.cos(a)).toFixed(1)},${(cy + radius * Math.sin(a)).toFixed(1)}`);
+    }
+    svg.appendChild(createSvg('polygon', { cls: 'aht-shape-hex', attr: { points: pts.join(' ') } }));
+  }
+
   const endpoints: Array<{ x: number; y: number }> = [];
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     if ((shape.canonicalMask & (1 << d)) === 0) continue;
     const a = edgeAngle(orientation, d);
     endpoints.push({ x: cx + Math.cos(a) * apothem, y: cy + Math.sin(a) * apothem });
@@ -89,8 +104,13 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
   const defaultFolder = kind === 'road' ? DEFAULT_ROAD_FOLDER : DEFAULT_RIVER_FOLDER;
   const effectiveFolder = resolvePathFolder(app, configured, defaultFolder, tileFolder, kind);
   const foundPaths = listPathImages(app, effectiveFolder);
+  const shapes = pathShapesForOrientation(orientation);
+  const isSquare = orientation === 'square';
+  const stepCount = edgeCount(orientation);
+  const stepDeg = isSquare ? 90 : 60;
+  const totalJunctions = fullEdgeMask(orientation);
   const mappings = store.getPathMappings(kind);
-  const customLinkCount = Object.keys(mappings).length;
+  const customLinkCount = shapes.filter((s) => Boolean(mappings[s.id])).length;
   const scaleMode = store.getPathScaleMode(kind);
   const placedCount = scopeKey ? store.getPaths(scopeKey, kind).length : 0;
   const plural = kind === 'road' ? 'roads' : 'rivers';
@@ -157,10 +177,10 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
   hint.className = 'aht-path-hint';
   if (foundPaths.length > 0 && summary.ready && summary.coveredMasks > 0) {
     const customNote = customLinkCount > 0 ? ` · ${customLinkCount} custom link${customLinkCount === 1 ? '' : 's'}` : '';
-    const orientNote = summary.assetOrientation && summary.assetOrientation !== orientation
+    const orientNote = !isSquare && summary.assetOrientation && summary.assetOrientation !== 'square' && summary.assetOrientation !== orientation
       ? ` · rotated from ${summary.assetOrientation}-top`
       : '';
-    hint.textContent = `${foundPaths.length} ${kind} images · ${summary.coveredMasks}/63 junctions matched${customNote}${orientNote}`;
+    hint.textContent = `${foundPaths.length} ${kind} images · ${summary.coveredMasks}/${totalJunctions} junctions matched${customNote}${orientNote}`;
   } else if (foundPaths.length > 0 && !summary.ready) {
     hint.textContent = `Scanning ${foundPaths.length} ${kind} images…`;
   } else if (customLinkCount > 0) {
@@ -172,15 +192,15 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
   }
   wrap.append(folderLabel, hint);
 
-  // Build candidate option lists once for all 12 predefined path shape dropdowns.
+  // Build candidate option lists once for all predefined path shape dropdowns.
   const folderEntries = [...(byFolder.get(effectiveFolder) ?? [])].sort((a, b) => compareNatural(a.name, b.name));
   const folderPathSet = new Set(folderEntries.map((e) => e.path));
   const otherEntries: VaultImageOption[] = [];
   const MAX_OTHER_OPTIONS = 120;
   for (const [dir, list] of byFolder) {
     if (dir === effectiveFolder) continue;
-    // Prioritize hex/road/river/tile folders when a vault has thousands of unrelated images.
-    if (folderEntries.length > 0 && !/hex|road|river|path|tile|water/i.test(dir)) continue;
+    // Prioritize tile/road/river/grid folders when a vault has thousands of unrelated images.
+    if (folderEntries.length > 0 && !/hex|square|grid|road|river|path|tile|water/i.test(dir)) continue;
     for (const item of list) {
       if (!folderPathSet.has(item.path)) otherEntries.push(item);
       if (otherEntries.length >= MAX_OTHER_OPTIONS) break;
@@ -202,7 +222,7 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
     resetLinksBtn.className = 'aht-link-btn';
     resetLinksBtn.textContent = 'Reset all to Auto';
     resetLinksBtn.addEventListener('click', () => {
-      store.clearPathMappings(kind);
+      store.clearPathMappings(kind, orientation);
       ctx.onPreload(kind);
       ctx.onRefresh();
     });
@@ -213,13 +233,13 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
   const shapeList = createDiv();
   shapeList.className = 'aht-shape-list';
 
-  for (const shape of PATH_SHAPES) {
+  for (const shape of shapes) {
     const binding = mappings[shape.id];
     const autoInfo = summary.byShape[shape.id];
     const row = createDiv();
     row.className = `aht-shape-row${binding ? ' is-custom' : ''}`;
 
-    // 1. Canonical hex diagram
+    // 1. Canonical shape diagram
     row.appendChild(buildShapeDiagramSvg(shape, orientation, kind));
 
     // 2. Thumbnail preview of linked or auto-matched asset
@@ -233,8 +253,9 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
       img.alt = basenameOf(previewPath!);
       img.loading = 'lazy';
       if (binding) {
-        const rot = ((binding.rotation ?? 0) % 6 + 6) % 6;
-        img.className = `aht-rot-${rot}${binding.flipX ? ' is-flip-x' : ''}`;
+        const rot = ((binding.rotation ?? 0) % stepCount + stepCount) % stepCount;
+        const rotPrefix = isSquare ? 'aht-sq-rot-' : 'aht-rot-';
+        img.className = `${rotPrefix}${rot}${binding.flipX ? ' is-flip-x' : ''}`;
       }
       thumb.appendChild(img);
     } else {
@@ -317,18 +338,18 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
     if (binding) {
       const controls = createDiv();
       controls.className = 'aht-shape-actions';
-      const curRot = ((binding.rotation ?? 0) % 6 + 6) % 6;
+      const curRot = ((binding.rotation ?? 0) % stepCount + stepCount) % stepCount;
 
       const rotBtn = createEl('button');
       rotBtn.type = 'button';
       rotBtn.className = 'aht-mini-btn';
-      rotBtn.setAttribute('aria-label', `Rotate ${shape.label} 60 degrees (${curRot * 60}°)`);
-      rotBtn.title = `Rotate 60° (${curRot * 60}°)`;
+      rotBtn.setAttribute('aria-label', `Rotate ${shape.label} ${stepDeg} degrees (${curRot * stepDeg}°)`);
+      rotBtn.title = `Rotate ${stepDeg}° (${curRot * stepDeg}°)`;
       setIcon(rotBtn, 'rotate-cw');
       rotBtn.addEventListener('click', () => {
         store.setPathBinding(kind, shape.id, {
           imagePath: binding.imagePath,
-          rotation: (curRot + 1) % 6,
+          rotation: (curRot + 1) % stepCount,
           flipX: binding.flipX,
         });
         ctx.onPreload(kind);
@@ -383,7 +404,7 @@ export function renderPathMappingPanel(container: HTMLElement, ctx: PathMappingP
   scaleSelect.setAttribute('aria-label', `${kind === 'road' ? 'Road' : 'River'} overlay scale mode`);
   const scaleOptions: Array<{ value: string; label: string }> = [
     { value: 'match-tile', label: 'Match tile scale' },
-    { value: 'auto', label: summary.autoScale ? `Auto-fit (${summary.autoScale.toFixed(2)}×)` : 'Auto-fit to hex' },
+    { value: 'auto', label: summary.autoScale ? `Auto-fit (${summary.autoScale.toFixed(2)}×)` : `Auto-fit to ${isSquare ? 'square' : 'hex'}` },
     { value: 'custom', label: 'Custom scale' },
   ];
   const currentScaleKey = typeof scaleMode === 'number' ? 'custom' : scaleMode;

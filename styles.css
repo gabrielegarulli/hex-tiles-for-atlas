@@ -522,6 +522,14 @@
 .aht-shape-thumb img.aht-rot-3.is-flip-x { transform: rotate(180deg) scaleX(-1); }
 .aht-shape-thumb img.aht-rot-4.is-flip-x { transform: rotate(240deg) scaleX(-1); }
 .aht-shape-thumb img.aht-rot-5.is-flip-x { transform: rotate(300deg) scaleX(-1); }
+.aht-shape-thumb img.aht-sq-rot-0 { transform: rotate(0deg); }
+.aht-shape-thumb img.aht-sq-rot-1 { transform: rotate(90deg); }
+.aht-shape-thumb img.aht-sq-rot-2 { transform: rotate(180deg); }
+.aht-shape-thumb img.aht-sq-rot-3 { transform: rotate(270deg); }
+.aht-shape-thumb img.aht-sq-rot-0.is-flip-x { transform: rotate(0deg) scaleX(-1); }
+.aht-shape-thumb img.aht-sq-rot-1.is-flip-x { transform: rotate(90deg) scaleX(-1); }
+.aht-shape-thumb img.aht-sq-rot-2.is-flip-x { transform: rotate(180deg) scaleX(-1); }
+.aht-shape-thumb img.aht-sq-rot-3.is-flip-x { transform: rotate(270deg) scaleX(-1); }
 
 .aht-shape-info {
   flex: 1;

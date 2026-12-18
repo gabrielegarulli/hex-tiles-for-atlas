@@ -1,5 +1,12 @@
-import { edgeAngle, flipEdgeMaskX, flipEdgeMaskY, rotateEdgeMask } from './hexGeometry';
-import type { HexOrientation, PathShapeId, PathShapeMap } from './types';
+import {
+  edgeAngle,
+  edgeCount,
+  flipEdgeMaskX,
+  flipEdgeMaskY,
+  fullEdgeMask,
+  rotateEdgeMask,
+} from './hexGeometry';
+import type { GridOrientation, PathShapeId, PathShapeMap, SquarePathShapeId } from './types';
 
 const SQRT3 = Math.sqrt(3);
 const ALPHA_THRESHOLD = 40;
@@ -21,7 +28,7 @@ export interface PathPieceSpec {
   readonly id: string;
   readonly flipX: boolean;
   readonly flipY: boolean;
-  /** Clockwise 60° rotation steps (`0..5`), applied after flip. */
+  /** Clockwise rotation steps (`0..5` × 60° for hex, `0..3` × 90° for square), applied after flip. */
   readonly rotateSteps: number;
 }
 
@@ -55,7 +62,34 @@ export const PATH_SHAPES: readonly PathShapeDefinition[] = [
   { id: 'six-way', label: '6-way hub', hint: 'All 6 edges connected', canonicalMask: 63 }, // All 6
 ];
 
-const SHAPE_BY_ID = new Map<PathShapeId, PathShapeDefinition>(PATH_SHAPES.map((s) => [s.id, s]));
+/**
+ * The 5 predefined canonical square path shapes. Together their 90° rotations and
+ * mirrors partition all 15 non-empty 4-edge combinations with zero overlap.
+ */
+export const SQUARE_PATH_SHAPES: readonly PathShapeDefinition[] = [
+  { id: 'square-end', label: 'Dead end', hint: '1 edge (source, stub, or cap)', canonicalMask: 1 }, // N
+  { id: 'square-straight', label: 'Straight', hint: 'Opposite edges (N–S)', canonicalMask: 5 }, // N + S
+  { id: 'square-corner', label: 'Corner', hint: '90° turn (N–E)', canonicalMask: 3 }, // N + E
+  { id: 'square-tee', label: 'T-junction', hint: '3-way junction (E–S–W)', canonicalMask: 14 }, // E + S + W
+  { id: 'square-cross', label: '4-way cross', hint: 'All 4 edges connected', canonicalMask: 15 }, // N + E + S + W
+];
+
+export const ALL_PATH_SHAPES: readonly PathShapeDefinition[] = [...PATH_SHAPES, ...SQUARE_PATH_SHAPES];
+
+const SHAPE_BY_ID = new Map<PathShapeId, PathShapeDefinition>(ALL_PATH_SHAPES.map((s) => [s.id, s]));
+const SQUARE_SHAPE_IDS = new Set<string>(SQUARE_PATH_SHAPES.map((s) => s.id));
+
+export function pathShapesForOrientation(orientation: GridOrientation): readonly PathShapeDefinition[] {
+  return orientation === 'square' ? SQUARE_PATH_SHAPES : PATH_SHAPES;
+}
+
+export function isSquarePathShapeId(value: string): value is SquarePathShapeId {
+  return SQUARE_SHAPE_IDS.has(value);
+}
+
+export function rotationStepsForShapeId(id: PathShapeId): 4 | 6 {
+  return isSquarePathShapeId(id) ? 4 : 6;
+}
 
 export function isPathShapeId(value: string): value is PathShapeId {
   return SHAPE_BY_ID.has(value as PathShapeId);
@@ -65,14 +99,16 @@ export function getPathShape(id: PathShapeId): PathShapeDefinition {
   return SHAPE_BY_ID.get(id)!;
 }
 
-/** Finds which of the 12 canonical shapes a non-empty 6-bit edge mask belongs to. */
-export function canonicalShapeForMask(mask: number, orientation: HexOrientation): PathShapeId | null {
-  const m = mask & 63;
+/** Finds which canonical shape a non-empty edge mask belongs to for `orientation`. */
+export function canonicalShapeForMask(mask: number, orientation: GridOrientation): PathShapeId | null {
+  const n = edgeCount(orientation);
+  const full = fullEdgeMask(orientation);
+  const m = mask & full;
   if (m === 0) return null;
-  for (const shape of PATH_SHAPES) {
-    for (let r = 0; r < 6; r++) {
-      if (rotateEdgeMask(shape.canonicalMask, r) === m) return shape.id;
-      if (rotateEdgeMask(flipEdgeMaskX(shape.canonicalMask, orientation), r) === m) return shape.id;
+  for (const shape of pathShapesForOrientation(orientation)) {
+    for (let r = 0; r < n; r++) {
+      if (rotateEdgeMask(shape.canonicalMask, r, orientation) === m) return shape.id;
+      if (rotateEdgeMask(flipEdgeMaskX(shape.canonicalMask, orientation), r, orientation) === m) return shape.id;
     }
   }
   return null;
@@ -90,11 +126,11 @@ interface SingleCandidate {
 
 export interface PathPackAnalysis {
   readonly masks: Map<string, number>;
-  /** Orientation the artwork itself aligns with (`flat` vs `pointy`). */
-  readonly assetOrientation: HexOrientation;
-  /** Furthest opaque edge reach in pixels across the folder (the pack's hex apothem). */
+  /** Orientation the artwork itself aligns with (`flat`, `pointy`, or `square`). */
+  readonly assetOrientation: GridOrientation;
+  /** Furthest opaque edge reach in pixels across the folder (the pack's cell apothem). */
   readonly detectedApothem: number;
-  /** Scale multiplier that maps `detectedApothem` cleanly to the grid's hex boundary. */
+  /** Scale multiplier that maps `detectedApothem` cleanly to the grid's cell boundary. */
   readonly autoScale: number | null;
 }
 
@@ -114,17 +150,18 @@ function popcount6(mask: number): number {
 
 /**
  * Measures the furthest opaque-pixel radial distance from the bitmap center along each
- * of the 6 hex edge rays (`HEX_EDGE_DELTAS` order).
+ * cell edge ray (`HEX_EDGE_DELTAS` for hex, `SQUARE_EDGE_DELTAS` for square).
  */
-export function measureEdgeReaches(bitmap: AlphaBitmap, orientation: HexOrientation): readonly number[] {
+export function measureEdgeReaches(bitmap: AlphaBitmap, orientation: GridOrientation): readonly number[] {
   const { width, height, rgba } = bitmap;
   const cx = width / 2;
   const cy = height / 2;
   const rLimit = Math.min(cx, cy);
   const band = Math.max(3, Math.floor(rLimit * 0.08));
-  const reaches: number[] = [0, 0, 0, 0, 0, 0];
+  const n = edgeCount(orientation);
+  const reaches: number[] = Array.from({ length: n }, () => 0);
 
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     const ang = edgeAngle(orientation, d);
     const cosA = Math.cos(ang);
     const sinA = Math.sin(ang);
@@ -155,8 +192,10 @@ export function measureEdgeReaches(bitmap: AlphaBitmap, orientation: HexOrientat
 
 function classifyForOrientation(
   items: readonly { readonly id: string; readonly bitmap: AlphaBitmap }[],
-  orientation: HexOrientation,
+  orientation: GridOrientation,
 ): { masks: Map<string, number>; maxReach: number; signal: number; refSpan: number } {
+  const n = edgeCount(orientation);
+  const full = fullEdgeMask(orientation);
   const perItem = new Map<string, readonly number[]>();
   let maxReach = 0;
   let refSpan = 0;
@@ -165,7 +204,11 @@ function classifyForOrientation(
     const reaches = measureEdgeReaches(item.bitmap, orientation);
     perItem.set(item.id, reaches);
     if (refSpan === 0) {
-      refSpan = orientation === 'flat' ? item.bitmap.width : item.bitmap.height;
+      refSpan = orientation === 'square'
+        ? Math.min(item.bitmap.width, item.bitmap.height)
+        : orientation === 'flat'
+          ? item.bitmap.width
+          : item.bitmap.height;
     }
     for (const r of reaches) {
       if (r > maxReach) maxReach = r;
@@ -183,7 +226,7 @@ function classifyForOrientation(
   for (const item of items) {
     const reaches = perItem.get(item.id)!;
     let mask = 0;
-    for (let d = 0; d < 6; d++) {
+    for (let d = 0; d < n; d++) {
       const r = reaches[d] ?? 0;
       if (r >= threshold) {
         mask |= 1 << d;
@@ -191,7 +234,7 @@ function classifyForOrientation(
       }
     }
     // Count only informative (non-opaque-square) masks toward orientation confidence.
-    if (mask > 0 && mask < 63) signal += maxReach * 0.25;
+    if (mask > 0 && mask < full) signal += maxReach * 0.25;
     masks.set(item.id, mask);
   }
   return { masks, maxReach, signal, refSpan };
@@ -199,30 +242,43 @@ function classifyForOrientation(
 
 /**
  * Scale-independent edge mask classifier across a folder of road or river images.
- * Auto-detects the pack's hex apothem from the furthest edge reaches across all images.
+ * Auto-detects the pack's cell apothem from the furthest edge reaches across all images.
  */
 export function detectPathEdgeMasks(
   items: readonly { readonly id: string; readonly bitmap: AlphaBitmap }[],
-  orientation: HexOrientation,
+  orientation: GridOrientation,
 ): Map<string, number> {
   return classifyForOrientation(items, orientation).masks;
 }
 
 /**
- * Analyzes a folder of road or river overlays, probing both `flat` and `pointy`
- * orientations so flat-top art automatically adapts to pointy-top grids (and vice versa),
- * and computing the pack's auto-fit scale multiplier.
+ * Analyzes a folder of road or river overlays. For hex grids, probes both `flat` and `pointy`
+ * orientations so flat-top art automatically adapts to pointy-top grids (and vice versa).
+ * For square grids, measures the 4 cardinal edges directly. Computes the auto-fit scale multiplier.
  */
 export function analyzePathPack(
   items: readonly { readonly id: string; readonly bitmap: AlphaBitmap }[],
-  preferredOrientation: HexOrientation,
+  preferredOrientation: GridOrientation,
 ): PathPackAnalysis {
   if (items.length === 0) {
     return { masks: new Map(), assetOrientation: preferredOrientation, detectedApothem: 0, autoScale: null };
   }
 
+  if (preferredOrientation === 'square') {
+    const sq = classifyForOrientation(items, 'square');
+    const autoScale = sq.maxReach > 4 && sq.refSpan > 0
+      ? Math.round((sq.refSpan / (2 * sq.maxReach)) * 100) / 100
+      : null;
+    return {
+      masks: sq.masks,
+      assetOrientation: 'square',
+      detectedApothem: sq.maxReach,
+      autoScale,
+    };
+  }
+
   const primary = classifyForOrientation(items, preferredOrientation);
-  const altOrientation: HexOrientation = preferredOrientation === 'flat' ? 'pointy' : 'flat';
+  const altOrientation: GridOrientation = preferredOrientation === 'flat' ? 'pointy' : 'flat';
   const alt = classifyForOrientation(items, altOrientation);
 
   // Switch orientation only when the alternate rays are clearly stronger (>12% better).
@@ -242,30 +298,32 @@ export function analyzePathPack(
 }
 
 /**
- * Expands a user's manual per-shape binding into all `D6` target masks of that shape's orbit.
+ * Expands a user's manual per-shape binding into all dihedral (`D6` for hex, `D4` for square)
+ * target masks of that shape's orbit.
  */
 function expandBindingCandidates(
   shape: PathShapeDefinition,
   imagePath: string,
   baseRot: number,
   baseFlipX: boolean,
-  orientation: HexOrientation,
+  orientation: GridOrientation,
 ): SingleCandidate[] {
+  const n = edgeCount(orientation);
   const out: SingleCandidate[] = [];
   const seen = new Set<number>();
-  const r0 = ((baseRot % 6) + 6) % 6;
+  const r0 = ((baseRot % n) + n) % n;
 
   // Prefer unflipped rotations before flipped rotations within the shape's orbit.
   for (const outerFlipX of [false, true]) {
     const oriented = outerFlipX ? flipEdgeMaskX(shape.canonicalMask, orientation) : shape.canonicalMask;
-    for (let outerRot = 0; outerRot < 6; outerRot++) {
-      const targetMask = rotateEdgeMask(oriented, outerRot);
+    for (let outerRot = 0; outerRot < n; outerRot++) {
+      const targetMask = rotateEdgeMask(oriented, outerRot, orientation);
       if (targetMask === 0 || seen.has(targetMask)) continue;
       seen.add(targetMask);
 
-      // Dihedral group D6 composition: (outerRot, outerFlipX) after (r0, baseFlipX).
+      // Dihedral group D_n composition: (outerRot, outerFlipX) after (r0, baseFlipX).
       const combinedFlipX = outerFlipX ? !baseFlipX : baseFlipX;
-      const combinedRot = outerFlipX ? (((outerRot - r0) % 6) + 6) % 6 : (outerRot + r0) % 6;
+      const combinedRot = outerFlipX ? (((outerRot - r0) % n) + n) % n : (outerRot + r0) % n;
       out.push({
         id: imagePath,
         mask: targetMask,
@@ -280,14 +338,14 @@ function expandBindingCandidates(
 }
 
 /**
- * Builds ordered variant recipes for every 6-bit edge mask (`1..63`) from a catalog of
- * classified path overlays plus optional explicit per-shape user bindings.
+ * Builds ordered variant recipes for every non-empty edge mask (`1..63` for hex, `1..15` for square)
+ * from a catalog of classified path overlays plus optional explicit per-shape user bindings.
  *
  * Priority order per mask:
- * 1. Explicit user binding (`tier -1`) linked to that canonical shape (with full D6 rotation).
+ * 1. Explicit user binding (`tier -1`) linked to that canonical shape (with full D6/D4 rotation).
  * 2. Exact (`tier 0`) & horizontal-mirror (`tier 1`, preserving 2.5D shading) folder tiles.
  * 3. Vertical / 180° mirror (`tier 2/3`) folder tiles.
- * 4. 60° rotated (`tier 4`) & flipped+rotated (`tier 5`) folder tiles — allows minimal 5-tile packs!
+ * 4. Rotated (`tier 4`) & flipped+rotated (`tier 5`) folder tiles — allows minimal tile packs.
  * 5. Multi-piece overlay composition (2-piece preferred, then greedy) for uncovered junctions.
  *
  * `orientation` is the folder artwork's own orientation: a piece is mirrored in the
@@ -297,12 +355,14 @@ function expandBindingCandidates(
  */
 export function buildPathRecipes(
   entries: readonly PathCatalogEntry[],
-  orientation: HexOrientation,
+  orientation: GridOrientation,
   bindings?: Readonly<PathShapeMap>,
-  bindingOrientation: HexOrientation = orientation,
+  bindingOrientation: GridOrientation = orientation,
 ): Map<number, readonly PathRecipe[]> {
+  const n = edgeCount(orientation);
+  const full = fullEdgeMask(orientation);
   const sortedEntries = [...entries]
-    .filter((e) => (e.mask & 63) !== 0)
+    .filter((e) => (e.mask & full) !== 0)
     .sort((a, b) => compareNatural(a.id, b.id));
 
   const pinnedByMask = new Map<number, SingleCandidate>();
@@ -310,7 +370,7 @@ export function buildPathRecipes(
 
   // 1. Expand explicit user bindings first (highest priority, and also usable for composites).
   if (bindings) {
-    for (const shape of PATH_SHAPES) {
+    for (const shape of pathShapesForOrientation(bindingOrientation)) {
       const binding = bindings[shape.id];
       if (!binding || binding.imagePath.trim() === '') continue;
       const expanded = expandBindingCandidates(
@@ -332,9 +392,9 @@ export function buildPathRecipes(
     }
   }
 
-  // 2. Expand detected folder entries across full D6 (exact -> flipX -> flipY -> flipXY -> rot -> flipX+rot).
+  // 2. Expand detected folder entries across full D6/D4 (exact -> flipX -> flipY -> flipXY -> rot -> flipX+rot).
   for (const entry of sortedEntries) {
-    const baseMask = entry.mask & 63;
+    const baseMask = entry.mask & full;
     const xMask = flipEdgeMaskX(baseMask, orientation);
     const yMask = flipEdgeMaskY(baseMask, orientation);
     const xyMask = flipEdgeMaskX(yMask, orientation);
@@ -345,20 +405,20 @@ export function buildPathRecipes(
       { id: entry.id, mask: yMask, flipX: false, flipY: true, rotateSteps: 0, tier: 2 },
       { id: entry.id, mask: xyMask, flipX: true, flipY: true, rotateSteps: 0, tier: 3 },
     ];
-    for (let r = 1; r < 6; r++) {
+    for (let r = 1; r < n; r++) {
       transforms.push({
         id: entry.id,
-        mask: rotateEdgeMask(baseMask, r),
+        mask: rotateEdgeMask(baseMask, r, orientation),
         flipX: false,
         flipY: false,
         rotateSteps: r,
         tier: 4,
       });
     }
-    for (let r = 1; r < 6; r++) {
+    for (let r = 1; r < n; r++) {
       transforms.push({
         id: entry.id,
-        mask: rotateEdgeMask(xMask, r),
+        mask: rotateEdgeMask(xMask, r, orientation),
         flipX: true,
         flipY: false,
         rotateSteps: r,
@@ -401,7 +461,7 @@ export function buildPathRecipes(
 
   const recipes = new Map<number, readonly PathRecipe[]>();
 
-  for (let target = 1; target < 64; target++) {
+  for (let target = 1; target <= full; target++) {
     const pinned = pinnedByMask.get(target);
     if (pinned) {
       recipes.set(target, [[{
