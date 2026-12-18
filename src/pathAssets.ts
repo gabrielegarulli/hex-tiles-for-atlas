@@ -97,8 +97,11 @@ export function compositePathRecipe(
   if (!first) return null;
 
   const stepAngle = orientation === 'square' ? Math.PI / 2 : Math.PI / 3;
+  // A quarter turn swaps a non-square image's width and height. The canvas follows the
+  // first piece's frame, so a composite whose pieces all turn by an odd number of 90° steps
+  // (an E–W straight built from two dead ends, say) isn't clipped either.
   const swapDims = orientation === 'square'
-    ? (recipe.length === 1 && recipe[0]!.rotateSteps % 2 === 1)
+    ? Math.abs(recipe[0]!.rotateSteps % 2) === 1
     : Math.abs(extraAngleRad) > 0.1;
   const srcW = first.width;
   const srcH = first.height;

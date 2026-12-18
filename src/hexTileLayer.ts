@@ -426,7 +426,13 @@ export class HexTileLayer {
     const resolved = this.resolvePathBankSource(kind, layout.orientation);
     if (bank.source !== resolved.source) {
       this.ensurePathBank(kind, layout.orientation, resolved.source, resolved.folderPaths, resolved.boundPaths);
-      if (bank.source === null || bank.orientation !== layout.orientation) return;
+      if (bank.source === null) return;
+      if (bank.orientation !== layout.orientation) {
+        // The grid changed type (hex <-> square) and the new bank is still loading: the
+        // old sprites sit on the previous grid's cell positions, so take them down now.
+        this.clearPathSprites(kind);
+        return;
+      }
     }
 
     const sublayer: 1 | 2 = kind === 'river' ? 1 : 2;
