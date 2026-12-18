@@ -6,10 +6,10 @@ more length.
 
 ## What this is
 
-An Obsidian plugin (`id: hex-tiles-for-atlas`) that paints 2.5D hex terrain
-tiles and a fog of war onto the hex grids of the Atlas VTT plugin's scenes. It
-is a community extension, not made or supported by Atlas VTT. TypeScript,
-bundled by esbuild, tested with Vitest. Desktop only.
+An Obsidian plugin (`id: hex-tiles-for-atlas`) that paints 2.5D terrain
+tiles and a fog of war onto the hex and square grids of the Atlas VTT plugin's
+scenes. It is a community extension, not made or supported by Atlas VTT.
+TypeScript, bundled by esbuild, tested with Vitest. Desktop only.
 
 ## Branches
 
@@ -81,13 +81,13 @@ a test vault").
 | --- | --- |
 | `src/main.ts` | The plugin: finds Atlas VTT views and mounts a layer and toolbar on each |
 | `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, PIXI viewport and scene |
-| `src/hexGeometry.ts` | Hex maths: pixel ↔ hex, neighbours, draw order |
+| `src/hexGeometry.ts` | Grid maths: pixel ↔ cell (flat/pointy hex & square), neighbours, draw order |
 | `src/hexTileLayer.ts` | Draws tiles and fog on the map |
 | `src/hexTileController.ts` | Turns pointer input into paint, erase and reveal |
 | `src/hexTileToolbar.ts` | The toolbar and its popovers |
 | `src/tileStore.ts` | Saved tiles, fog, undo/redo and preferences, per scene and level |
 | `src/fogAssets.ts` | Lists the fog folder's images, and draws the built-in clouds |
-| `src/pathMatcher.ts` | Predefined 12 path shapes, edge-mask analysis, and full D6 junction solver |
+| `src/pathMatcher.ts` | Predefined hex (12) & square (5) path shapes, edge-mask analysis, and D6/D4 junction solver |
 | `src/pathAssets.ts` | Lists road/river vault folders, composites recipes, and draws built-in paths |
 | `src/pathMappingPanel.ts` | Renders the Roads & Rivers predefined shape links and scale popover |
 | `src/settingsTab.ts` | The settings tab: fog, road and river image folders and cloud size |

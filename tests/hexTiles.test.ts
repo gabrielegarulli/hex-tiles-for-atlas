@@ -15,9 +15,12 @@ import {
   hexNeighbors,
   hexTileSpriteSize,
   hexTileZIndex,
+  hexVertices,
   oppositeDirection,
   pixelToAxial,
+  ringNeighbors,
   rotateEdgeMask,
+  SQUARE_EDGE_DELTAS,
 } from '../src/hexGeometry';
 import {
   analyzePathPack,
@@ -25,6 +28,7 @@ import {
   canonicalShapeForMask,
   detectPathEdgeMasks,
   PATH_SHAPES,
+  SQUARE_PATH_SHAPES,
   type AlphaBitmap,
   type PathCatalogEntry,
 } from '../src/pathMatcher';
@@ -72,6 +76,49 @@ describe('hexGeometry', () => {
     expect(coords.length).toBeGreaterThan(6);
     const unique = new Set(coords.map((c) => `${c.q},${c.r}`));
     expect(unique.size).toBe(coords.length);
+  });
+
+  it('supports square grids: layout, pixel <-> cell round-trip, vertices, sprite sizing, and rect fill', () => {
+    expect(hexLayoutFromGrid({ type: 'none', size: 70 })).toBeNull();
+    expect(hexLayoutFromGrid({ type: 'square', size: 0 })).toBeNull();
+    expect(hexLayoutFromGrid({ enabled: false, type: 'square', size: 70 })).toBeNull();
+    // Atlas VTT omits `type` on default square grids.
+    expect(hexLayoutFromGrid({ enabled: true, size: 70, offsetX: 0, offsetY: 0 })?.orientation).toBe('square');
+
+    const layout = hexLayoutFromGrid({ type: 'square', size: 70, offsetX: -15.5, offsetY: 22.25 })!;
+    expect(layout.orientation).toBe('square');
+
+    for (const coord of [{ q: 0, r: 0 }, { q: 3, r: -2 }, { q: -4, r: 5 }, { q: -1, r: -1 }]) {
+      const pt = axialToPixel(layout, coord);
+      expect(pixelToAxial(layout, pt)).toEqual(coord);
+    }
+
+    // Cell (0,0) spans [originX, originX + size) x [originY, originY + size)
+    expect(pixelToAxial(layout, { x: -15.5, y: 22.25 })).toEqual({ q: 0, r: 0 });
+    expect(pixelToAxial(layout, { x: -15.51, y: 22.25 })).toEqual({ q: -1, r: 0 });
+
+    const verts = hexVertices(layout, { x: 100, y: 200 });
+    expect(verts).toEqual([
+      { x: 65, y: 165 },
+      { x: 135, y: 165 },
+      { x: 135, y: 235 },
+      { x: 65, y: 235 },
+    ]);
+
+    // Exact fit for square art, aspect-preserving cover for tall/wide 2.5D art
+    expect(hexTileSpriteSize(layout, 256, 256, 1)).toEqual({ width: 70, height: 70 });
+    const tall = hexTileSpriteSize(layout, 200, 300, 1);
+    expect(tall.width).toBeCloseTo(70, 4);
+    expect(tall.height).toBeCloseTo(105, 4);
+    const wide = hexTileSpriteSize(layout, 300, 200, 1.5);
+    expect(wide.height).toBeCloseTo(105, 4);
+    expect(wide.width).toBeCloseTo(157.5, 4);
+
+    // Exact 3x2 grid enumeration
+    const aligned = hexLayoutFromGrid({ type: 'square', size: 70, offsetX: 0, offsetY: 0 })!;
+    const filled = hexesInMapRect(aligned, { x: 0, y: 0, width: 210, height: 140 });
+    expect(filled).toHaveLength(6);
+    expect(new Set(filled.map((c) => `${c.q},${c.r}`)).size).toBe(6);
   });
 });
 
@@ -460,6 +507,180 @@ describe('pathAssets edge detector & recipe solver', () => {
         }
       }
     }
+  });
+});
+
+function makeSyntheticSquareEdgeBitmap(
+  width: number,
+  height: number,
+  apothem: number,
+  mask: number,
+): AlphaBitmap {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const cx = width / 2;
+  const cy = height / 2;
+  const paintDot = (px: number, py: number, radius: number): void => {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx * dx + dy * dy > radius * radius) continue;
+        const x = Math.round(px + dx);
+        const y = Math.round(py + dy);
+        if (x < 0 || x >= width || y < 0 || y >= height) continue;
+        rgba[(y * width + x) * 4 + 3] = 255;
+      }
+    }
+  };
+  for (let d = 0; d < 4; d++) {
+    if ((mask & (1 << d)) === 0) continue;
+    const ang = edgeAngle('square', d);
+    for (let r = 0; r <= Math.max(0, apothem - 5); r += 2) {
+      paintDot(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, 5);
+    }
+  }
+  return { width, height, rgba };
+}
+
+describe('square edge geometry, D4 path matching, and store operations', () => {
+  it('maps 4-way edges, 8-way fog rings, D4 mask transforms, and 4-connected lines', () => {
+    const origin = { q: 1, r: -2 };
+    SQUARE_EDGE_DELTAS.forEach((d, dir) => {
+      const neighbor = { q: origin.q + d.q, r: origin.r + d.r };
+      expect(edgeDirection(origin, neighbor, 'square')).toBe(dir);
+      expect(edgeDirection(neighbor, origin, 'square')).toBe(oppositeDirection(dir, 'square'));
+    });
+    expect(edgeDirection(origin, { q: 2, r: -1 }, 'square')).toBeNull();
+    expect(hexNeighbors(origin, 'square')).toHaveLength(4);
+    expect(ringNeighbors(origin, 'square')).toHaveLength(8);
+    expect(ringNeighbors(origin, 'flat')).toHaveLength(6);
+
+    // Square bits: 0=N, 1=E, 2=S, 3=W
+    expect(flipEdgeMaskX(1 << 0, 'square')).toBe(1 << 0);
+    expect(flipEdgeMaskX(1 << 1, 'square')).toBe(1 << 3);
+    expect(flipEdgeMaskY(1 << 0, 'square')).toBe(1 << 2);
+    expect(flipEdgeMaskY(1 << 1, 'square')).toBe(1 << 1);
+    for (let mask = 0; mask < 16; mask++) {
+      expect(flipEdgeMaskX(flipEdgeMaskX(mask, 'square'), 'square')).toBe(mask);
+      expect(flipEdgeMaskY(flipEdgeMaskY(mask, 'square'), 'square')).toBe(mask);
+      expect(rotateEdgeMask(mask, 4, 'square')).toBe(mask);
+    }
+
+    // 4-connected Manhattan line across diagonal & fast drags
+    const line = hexLine({ q: -1, r: 2 }, { q: 3, r: -1 }, 'square');
+    expect(line[0]).toEqual({ q: -1, r: 2 });
+    expect(line[line.length - 1]).toEqual({ q: 3, r: -1 });
+    expect(line).toHaveLength(hexDistance({ q: -1, r: 2 }, { q: 3, r: -1 }, 'square') + 1);
+    for (let i = 0; i < line.length - 1; i++) {
+      expect(edgeDirection(line[i]!, line[i + 1]!, 'square')).not.toBeNull();
+    }
+  });
+
+  it('partitions all 15 square edge masks, auto-detects square packs, and solves all D4 junctions', () => {
+    const N = 1;
+    const E = 2;
+    const S = 4;
+    const W = 8;
+
+    const seenShapes = new Set<string>();
+    for (let mask = 1; mask < 16; mask++) {
+      const shapeId = canonicalShapeForMask(mask, 'square');
+      expect(shapeId).not.toBeNull();
+      seenShapes.add(shapeId!);
+    }
+    expect(seenShapes.size).toBe(SQUARE_PATH_SHAPES.length);
+
+    // Scale-independent edge detection and autoScale for unpadded & 2x padded square art
+    const unpadded = [
+      { id: 'end-n', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 99, N) },
+      { id: 'straight-ns', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 99, N | S) },
+      { id: 'corner-ne', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 99, N | E) },
+      { id: 'cross', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 99, N | E | S | W) },
+    ];
+    const analysisUnpadded = analyzePathPack(unpadded, 'square');
+    expect(analysisUnpadded.assetOrientation).toBe('square');
+    expect(analysisUnpadded.masks.get('end-n')).toBe(N);
+    expect(analysisUnpadded.masks.get('straight-ns')).toBe(N | S);
+    expect(analysisUnpadded.masks.get('corner-ne')).toBe(N | E);
+    expect(analysisUnpadded.masks.get('cross')).toBe(N | E | S | W);
+    expect(analysisUnpadded.autoScale).toBeGreaterThanOrEqual(1);
+    expect(analysisUnpadded.autoScale).toBeLessThanOrEqual(1.05);
+
+    const padded = [
+      { id: 'straight-ns', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 50, N | S) },
+      { id: 'corner-ne', bitmap: makeSyntheticSquareEdgeBitmap(200, 200, 50, N | E) },
+    ];
+    const analysisPadded = analyzePathPack(padded, 'square');
+    expect(analysisPadded.autoScale).toBeGreaterThan(1.9);
+    expect(analysisPadded.autoScale).toBeLessThan(2.1);
+
+    // Minimal 3-tile pack covers all 15 masks with exact D4 transforms
+    const minimal: PathCatalogEntry[] = [
+      { id: 'end.png', mask: N },
+      { id: 'straight.png', mask: N | S },
+      { id: 'corner.png', mask: N | E },
+    ];
+    const maskById = new Map(minimal.map((c) => [c.id, c.mask]));
+    const recipes = buildPathRecipes(minimal, 'square');
+    for (let target = 1; target < 16; target++) {
+      const variants = recipes.get(target);
+      expect(variants && variants.length > 0, `square mask ${target}`).toBe(true);
+      for (const recipe of variants!) {
+        let union = 0;
+        for (const p of recipe) {
+          let m = maskById.get(p.id)!;
+          if (p.flipX) m = flipEdgeMaskX(m, 'square');
+          if (p.flipY) m = flipEdgeMaskY(m, 'square');
+          m = rotateEdgeMask(m, p.rotateSteps, 'square');
+          union |= m;
+        }
+        expect(union, `square recipe for mask ${target}`).toBe(target);
+      }
+    }
+
+    // Manual square bindings rotate mod 4 and composite 4-way cross
+    const boundRecipes = buildPathRecipes([], 'square', {
+      'square-end': { imagePath: 'sq/end-e.png', rotation: 3 }, // E rotated 270° -> N
+      'square-straight': { imagePath: 'sq/straight.png' },
+    });
+    // End at S (bit 2): outerRot = 2, baseRot = 3 -> (2 + 3) % 4 = 1
+    expect(boundRecipes.get(S)![0]).toEqual([
+      { id: 'sq/end-e.png', flipX: false, flipY: false, rotateSteps: 1 },
+    ]);
+    expect(boundRecipes.get(N | E | S | W)?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('connects, erases, and isolates square path bindings from hex bindings in HexTileStore', () => {
+    const store = new HexTileStore(null, vi.fn());
+    const scope = sceneLevelKey('scenes/dungeon.atlasmap');
+
+    // Draw N -> S road across (0,-1) -> (0,0) -> (0,1) and E -> W across (-1,0) -> (0,0) -> (1,0)
+    store.connectPathEdge(scope, 'road', { q: 0, r: -1 }, { q: 0, r: 0 }, 'square');
+    store.connectPathEdge(scope, 'road', { q: 0, r: 0 }, { q: 0, r: 1 }, 'square');
+    store.connectPathEdge(scope, 'road', { q: -1, r: 0 }, { q: 0, r: 0 }, 'square');
+    store.connectPathEdge(scope, 'road', { q: 0, r: 0 }, { q: 1, r: 0 }, 'square');
+
+    expect(store.getPathRecord(scope, 'road')['0,-1']?.mask).toBe(1 << 2); // S
+    expect(store.getPathRecord(scope, 'road')['0,1']?.mask).toBe(1 << 0); // N
+    expect(store.getPathRecord(scope, 'road')['-1,0']?.mask).toBe(1 << 1); // E
+    expect(store.getPathRecord(scope, 'road')['1,0']?.mask).toBe(1 << 3); // W
+    expect(store.getPathRecord(scope, 'road')['0,0']?.mask).toBe(15); // N+E+S+W
+
+    // Diagonal cell (1,-1) should not be affected when erasing (0,0) on a square grid
+    store.connectPathEdge(scope, 'road', { q: 1, r: -1 }, { q: 2, r: -1 }, 'square');
+    store.removePaths(scope, 'road', [{ q: 0, r: 0 }], 'square');
+    expect(store.getPathRecord(scope, 'road')['0,0']).toBeUndefined();
+    expect(store.getPathRecord(scope, 'road')['0,-1']).toBeUndefined();
+    expect(store.getPathRecord(scope, 'road')['1,0']).toBeUndefined();
+    expect(store.getPathRecord(scope, 'road')['1,-1']?.mask).toBe(1 << 1); // untouched
+
+    // Hex and square shape bindings coexist and reset independently
+    store.setPathBinding('road', 'straight', { imagePath: 'hex/road.png', rotation: 7 });
+    store.setPathBinding('road', 'square-straight', { imagePath: 'sq/road.png', rotation: 5 });
+    expect(store.getPathMappings('road').straight?.rotation).toBe(1);
+    expect(store.getPathMappings('road')['square-straight']?.rotation).toBe(1);
+
+    store.clearPathMappings('road', 'square');
+    expect(store.getPathMappings('road')['square-straight']).toBeUndefined();
+    expect(store.getPathMappings('road').straight?.imagePath).toBe('hex/road.png');
   });
 });
 
