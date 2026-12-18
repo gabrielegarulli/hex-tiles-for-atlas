@@ -1,5 +1,7 @@
 export type HexOrientation = 'flat' | 'pointy';
+export type GridOrientation = HexOrientation | 'square';
 export type HexGridType = 'hex-horizontal' | 'hex-vertical';
+export type GridType = HexGridType | 'square';
 
 export interface Point {
   readonly x: number;
@@ -19,8 +21,8 @@ export interface MapRect {
 }
 
 export interface HexLayout {
-  readonly orientation: HexOrientation;
-  /** Flat-to-flat distance in pixels (Atlas VTT convention). */
+  readonly orientation: GridOrientation;
+  /** Flat-to-flat hex distance or square cell side length in pixels (Atlas VTT convention). */
   readonly size: number;
   readonly originX: number;
   readonly originY: number;
@@ -49,7 +51,7 @@ export type PathKind = 'road' | 'river';
  * The 12 canonical hex path shapes (complete partition of all 63 non-empty 6-edge
  * combinations up to 60° rotation and horizontal mirroring).
  */
-export type PathShapeId =
+export type HexPathShapeId =
   | 'end'
   | 'straight'
   | 'bend-wide'
@@ -63,10 +65,23 @@ export type PathShapeId =
   | 'five-way'
   | 'six-way';
 
-/** Links a vault image to a canonical path shape, with optional 60° rotation / flip alignment. */
+/**
+ * The 5 canonical square path shapes (complete partition of all 15 non-empty 4-edge
+ * combinations up to 90° rotation and horizontal mirroring).
+ */
+export type SquarePathShapeId =
+  | 'square-end'
+  | 'square-straight'
+  | 'square-corner'
+  | 'square-tee'
+  | 'square-cross';
+
+export type PathShapeId = HexPathShapeId | SquarePathShapeId;
+
+/** Links a vault image to a canonical path shape, with optional rotation / flip alignment. */
 export interface PathAssetBinding {
   readonly imagePath: string;
-  /** Clockwise 60° steps (`0..5`) to align the asset with the shape's canonical edges. */
+  /** Clockwise rotation steps (`0..5` × 60° for hex, `0..3` × 90° for square) to align with canonical edges. */
   readonly rotation?: number | undefined;
   /** Horizontal mirror before rotation to align asymmetric art with the canonical shape. */
   readonly flipX?: boolean | undefined;
@@ -85,7 +100,7 @@ export type PathScaleMode = 'match-tile' | 'auto' | number;
 export interface HexPathCell {
   readonly q: number;
   readonly r: number;
-  /** 6-bit mask of connected hex edges in `HEX_EDGE_DELTAS` order (bits 0..5). */
+  /** Bitmask of connected edges (`0..5` in `HEX_EDGE_DELTAS` for hex; `0..3` in `SQUARE_EDGE_DELTAS` for square). */
   readonly mask: number;
   /** Variant index among matching assets for this edge mask (0 = primary). */
   readonly variant: number;

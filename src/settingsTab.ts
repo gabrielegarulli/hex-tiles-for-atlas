@@ -74,7 +74,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
           {
             name: 'Fog image folder',
             desc:
-              'Each image in this folder is one fog cloud, picked per hex. PNG or WebP with a transparent background works best. '
+              'Each image in this folder is one fog cloud, picked per tile. PNG or WebP with a transparent background works best. '
               + 'With no images, the plugin draws plain grey clouds.',
             aliases: ['fog', 'clouds'],
             render: (setting) => {
@@ -94,7 +94,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
           { name: 'Fog images found', desc: status, searchable: false },
           {
             name: 'Fog cloud size',
-            desc: `How large each cloud is, relative to its hex. Larger clouds overlap their neighbours more. Default ${DEFAULT_FOG_SCALE}.`,
+            desc: `How large each cloud is, relative to its tile. Larger clouds overlap their neighbours more. Default ${DEFAULT_FOG_SCALE}.`,
             aliases: ['fog scale'],
             render: (setting) => {
               setting
@@ -124,7 +124,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
           {
             name: 'Road image folder',
             desc:
-              'Transparent hex road overlays, matched automatically to connected hex edges. '
+              'Transparent road overlays, matched automatically to connected tile edges on hex and square grids. '
               + 'With no images, the plugin draws simple dirt paths.',
             aliases: ['roads', 'paths'],
             render: (setting) => {
@@ -146,7 +146,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
           {
             name: 'River image folder',
             desc:
-              'Transparent hex river overlays, rendered above terrain and under roads so roads can cross rivers. '
+              'Transparent river overlays, rendered above terrain and under roads so roads can cross rivers on hex and square grids. '
               + 'With no images, the plugin draws simple rivers.',
             aliases: ['rivers', 'water'],
             render: (setting) => {

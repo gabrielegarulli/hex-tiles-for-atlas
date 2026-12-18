@@ -2,14 +2,15 @@ import {
   axialKey,
   clampScale,
   DEFAULT_HEX_TILE_SCALE,
+  edgeDeltas,
   edgeDirection,
-  HEX_EDGE_DELTAS,
   MAX_HEX_TILES,
   oppositeDirection,
 } from './hexGeometry';
-import { isPathShapeId } from './pathMatcher';
+import { isPathShapeId, pathShapesForOrientation, rotationStepsForShapeId } from './pathMatcher';
 import type {
   AxialCoord,
+  GridOrientation,
   HexPathCell,
   HexTile,
   HexTileInput,
@@ -143,8 +144,9 @@ function sanitizePathMappings(raw: unknown): PathShapeMap {
     if (!isPathShapeId(key) || !val || typeof val !== 'object') continue;
     const entry = val as Record<string, unknown>;
     if (typeof entry.imagePath !== 'string' || entry.imagePath.trim() === '') continue;
+    const steps = rotationStepsForShapeId(key);
     const rawRot = typeof entry.rotation === 'number' && Number.isInteger(entry.rotation)
-      ? ((entry.rotation % 6) + 6) % 6
+      ? ((entry.rotation % steps) + steps) % steps
       : 0;
     const binding: PathAssetBinding = {
       imagePath: entry.imagePath,
@@ -340,7 +342,8 @@ export class HexTileStore {
     if (!binding || binding.imagePath.trim() === '') {
       delete next[shapeId];
     } else {
-      const rot = binding.rotation !== undefined ? ((binding.rotation % 6) + 6) % 6 : 0;
+      const steps = rotationStepsForShapeId(shapeId);
+      const rot = binding.rotation !== undefined ? ((binding.rotation % steps) + steps) % steps : 0;
       next[shapeId] = {
         imagePath: binding.imagePath,
         ...(rot > 0 ? { rotation: rot } : {}),
@@ -352,10 +355,26 @@ export class HexTileStore {
     this.notifyAndSave();
   }
 
-  clearPathMappings(kind: PathKind): void {
-    if (Object.keys(this.getPathMappings(kind)).length === 0) return;
-    if (kind === 'road') this.data.preferences.roadMappings = {};
-    else this.data.preferences.riverMappings = {};
+  clearPathMappings(kind: PathKind, orientation?: GridOrientation): void {
+    const current = this.getPathMappings(kind);
+    if (Object.keys(current).length === 0) return;
+    if (!orientation) {
+      if (kind === 'road') this.data.preferences.roadMappings = {};
+      else this.data.preferences.riverMappings = {};
+      this.notifyAndSave();
+      return;
+    }
+    const next: PathShapeMap = { ...current };
+    let changed = false;
+    for (const shape of pathShapesForOrientation(orientation)) {
+      if (shape.id in next) {
+        delete next[shape.id];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (kind === 'road') this.data.preferences.roadMappings = next;
+    else this.data.preferences.riverMappings = next;
     this.notifyAndSave();
   }
 
@@ -496,11 +515,17 @@ export class HexTileStore {
     return true;
   }
 
-  /** Connects two adjacent hexes on the road or river layer immediately (used mid-drag). */
-  connectPathEdgeLive(scopeKey: string, kind: PathKind, from: AxialCoord, to: AxialCoord): boolean {
-    const dir = edgeDirection(from, to);
+  /** Connects two adjacent cells on the road or river layer immediately (used mid-drag). */
+  connectPathEdgeLive(
+    scopeKey: string,
+    kind: PathKind,
+    from: AxialCoord,
+    to: AxialCoord,
+    orientation: GridOrientation = 'flat',
+  ): boolean {
+    const dir = edgeDirection(from, to, orientation);
     if (dir === null) return false;
-    const opp = oppositeDirection(dir);
+    const opp = oppositeDirection(dir, orientation);
     const scopes = this.pathScopes(kind);
     const next = clonePaths(scopes[scopeKey] ?? {});
     const fromKey = axialKey(from);
@@ -531,10 +556,16 @@ export class HexTileStore {
     return true;
   }
 
-  /** Connects two adjacent hexes on the road or river layer as one undo step. */
-  connectPathEdge(scopeKey: string, kind: PathKind, from: AxialCoord, to: AxialCoord): void {
+  /** Connects two adjacent cells on the road or river layer as one undo step. */
+  connectPathEdge(
+    scopeKey: string,
+    kind: PathKind,
+    from: AxialCoord,
+    to: AxialCoord,
+    orientation: GridOrientation = 'flat',
+  ): void {
     const before = this.snapshot(scopeKey);
-    if (!this.connectPathEdgeLive(scopeKey, kind, from, to)) return;
+    if (!this.connectPathEdgeLive(scopeKey, kind, from, to, orientation)) return;
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
@@ -557,16 +588,26 @@ export class HexTileStore {
   }
 
   /** Removes road or river cells immediately and cleans up reciprocal edges on neighbors. */
-  removePathsLive(scopeKey: string, kind: PathKind, coords: readonly AxialCoord[]): boolean {
-    const changed = this.removePathsInternal(scopeKey, kind, coords);
+  removePathsLive(
+    scopeKey: string,
+    kind: PathKind,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): boolean {
+    const changed = this.removePathsInternal(scopeKey, kind, coords, orientation);
     if (!changed) return false;
     for (const listener of this.listeners) listener();
     return true;
   }
 
-  removePaths(scopeKey: string, kind: PathKind, coords: readonly AxialCoord[]): void {
+  removePaths(
+    scopeKey: string,
+    kind: PathKind,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): void {
     const before = this.snapshot(scopeKey);
-    if (!this.removePathsLive(scopeKey, kind, coords)) return;
+    if (!this.removePathsLive(scopeKey, kind, coords, orientation)) return;
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
@@ -584,7 +625,11 @@ export class HexTileStore {
    * Removes terrain tiles and any road/river overlays on `coords` immediately
    * without recording an undo step yet (used mid-drag by the main Eraser).
    */
-  removeTilesLive(scopeKey: string, coords: readonly AxialCoord[]): boolean {
+  removeTilesLive(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): boolean {
     if (coords.length === 0) return false;
     const next = cloneTiles(this.data.scenes[scopeKey] ?? {});
     let changed = false;
@@ -596,8 +641,8 @@ export class HexTileStore {
       }
     }
     if (changed) this.applyTiles(scopeKey, next);
-    const roadsChanged = this.removePathsInternal(scopeKey, 'road', coords);
-    const riversChanged = this.removePathsInternal(scopeKey, 'river', coords);
+    const roadsChanged = this.removePathsInternal(scopeKey, 'road', coords, orientation);
+    const riversChanged = this.removePathsInternal(scopeKey, 'river', coords, orientation);
     if (!changed && !roadsChanged && !riversChanged) return false;
     for (const listener of this.listeners) listener();
     return true;
@@ -626,9 +671,13 @@ export class HexTileStore {
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
-  removeTiles(scopeKey: string, coords: readonly AxialCoord[]): void {
+  removeTiles(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): void {
     const before = this.snapshot(scopeKey);
-    if (!this.removeTilesLive(scopeKey, coords)) return;
+    if (!this.removeTilesLive(scopeKey, coords, orientation)) return;
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
@@ -730,11 +779,17 @@ export class HexTileStore {
     return kind === 'road' ? this.data.roads : this.data.rivers;
   }
 
-  private removePathsInternal(scopeKey: string, kind: PathKind, coords: readonly AxialCoord[]): boolean {
+  private removePathsInternal(
+    scopeKey: string,
+    kind: PathKind,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): boolean {
     if (coords.length === 0) return false;
     const current = this.pathScopes(kind)[scopeKey];
     if (!current) return false;
     const next = clonePaths(current);
+    const deltas = edgeDeltas(orientation);
     let changed = false;
 
     for (const coord of coords) {
@@ -744,12 +799,12 @@ export class HexTileStore {
         changed = true;
       }
       // Clear reciprocal edges on every neighbor so no dangling cut-off edges remain.
-      for (let dir = 0; dir < HEX_EDGE_DELTAS.length; dir++) {
-        const d = HEX_EDGE_DELTAS[dir]!;
+      for (let dir = 0; dir < deltas.length; dir++) {
+        const d = deltas[dir]!;
         const nKey = axialKey({ q: coord.q + d.q, r: coord.r + d.r });
         const neighbor = next[nKey];
         if (!neighbor) continue;
-        const oppBit = 1 << oppositeDirection(dir);
+        const oppBit = 1 << oppositeDirection(dir, orientation);
         if ((neighbor.mask & oppBit) === 0) continue;
         const newMask = neighbor.mask & ~oppBit;
         if (newMask === 0) {

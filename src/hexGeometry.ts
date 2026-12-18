@@ -1,4 +1,12 @@
-import type { AxialCoord, HexGridType, HexLayout, HexOrientation, MapRect, Point } from './types';
+import type {
+  AxialCoord,
+  GridOrientation,
+  GridType,
+  HexGridType,
+  HexLayout,
+  MapRect,
+  Point,
+} from './types';
 
 const SQRT3 = Math.sqrt(3);
 
@@ -17,20 +25,33 @@ export function isHexGridType(type: unknown): type is HexGridType {
   return type === 'hex-horizontal' || type === 'hex-vertical';
 }
 
-export function orientationForGridType(type: HexGridType): HexOrientation {
+export function isGridType(type: unknown): type is GridType {
+  return type === 'square' || isHexGridType(type);
+}
+
+export function isSquareOrientation(orientation: GridOrientation): orientation is 'square' {
+  return orientation === 'square';
+}
+
+export function orientationForGridType(type: GridType): GridOrientation {
+  if (type === 'square') return 'square';
   return type === 'hex-horizontal' ? 'flat' : 'pointy';
 }
 
 export function hexLayoutFromGrid(grid: {
+  enabled?: unknown;
   type?: unknown;
   size?: unknown;
   offsetX?: unknown;
   offsetY?: unknown;
 } | null | undefined): HexLayout | null {
-  if (!grid || !isHexGridType(grid.type)) return null;
+  if (!grid || grid.enabled === false) return null;
+  // Atlas VTT omits `grid.type` on default square grids (`GridOptions.type ?? 'square'`).
+  const rawType = grid.type === undefined ? 'square' : grid.type;
+  if (!isGridType(rawType)) return null;
   if (typeof grid.size !== 'number' || !(grid.size > 0)) return null;
   return {
-    orientation: orientationForGridType(grid.type),
+    orientation: orientationForGridType(rawType),
     size: grid.size,
     originX: typeof grid.offsetX === 'number' && Number.isFinite(grid.offsetX) ? grid.offsetX : 0,
     originY: typeof grid.offsetY === 'number' && Number.isFinite(grid.offsetY) ? grid.offsetY : 0,
@@ -42,6 +63,9 @@ export function hexCircumradius(size: number): number {
 }
 
 export function hexCellExtent(layout: HexLayout): { width: number; height: number } {
+  if (layout.orientation === 'square') {
+    return { width: layout.size, height: layout.size };
+  }
   const diameter = 2 * hexCircumradius(layout.size);
   return layout.orientation === 'pointy'
     ? { width: layout.size, height: diameter }
@@ -54,8 +78,14 @@ export function hexOriginCenter(layout: HexLayout): Point {
 }
 
 export function axialToPixel(layout: HexLayout, hex: AxialCoord): Point {
-  const radius = hexCircumradius(layout.size);
   const origin = hexOriginCenter(layout);
+  if (layout.orientation === 'square') {
+    return {
+      x: origin.x + layout.size * hex.q,
+      y: origin.y + layout.size * hex.r,
+    };
+  }
+  const radius = hexCircumradius(layout.size);
   if (layout.orientation === 'pointy') {
     return {
       x: origin.x + layout.size * (hex.q + hex.r / 2),
@@ -69,6 +99,11 @@ export function axialToPixel(layout: HexLayout, hex: AxialCoord): Point {
 }
 
 export function pixelToAxial(layout: HexLayout, point: Point): AxialCoord {
+  if (layout.orientation === 'square') {
+    const q = Math.floor((point.x - layout.originX) / layout.size);
+    const r = Math.floor((point.y - layout.originY) / layout.size);
+    return { q: q + 0, r: r + 0 };
+  }
   const radius = hexCircumradius(layout.size);
   const origin = hexOriginCenter(layout);
   const dx = point.x - origin.x;
@@ -113,71 +148,136 @@ export const HEX_EDGE_DELTAS: readonly AxialCoord[] = [
   { q: -1, r: 0 },
 ];
 
-/** The six immediate axial neighbors of `hex`, in `HEX_EDGE_DELTAS` order. */
-export function hexNeighbors(hex: AxialCoord): AxialCoord[] {
-  return HEX_EDGE_DELTAS.map((d) => ({ q: hex.q + d.q, r: hex.r + d.r }));
+/**
+ * The four cardinal square neighbor deltas in clockwise edge order:
+ * 0=N, 1=E, 2=S, 3=W
+ */
+export const SQUARE_EDGE_DELTAS: readonly AxialCoord[] = [
+  { q: 0, r: -1 },
+  { q: 1, r: 0 },
+  { q: 0, r: 1 },
+  { q: -1, r: 0 },
+];
+
+/** The eight surrounding square neighbor deltas (cardinal + diagonal) for fog reveal rings. */
+export const SQUARE_RING_DELTAS: readonly AxialCoord[] = [
+  { q: 0, r: -1 },
+  { q: 1, r: -1 },
+  { q: 1, r: 0 },
+  { q: 1, r: 1 },
+  { q: 0, r: 1 },
+  { q: -1, r: 1 },
+  { q: -1, r: 0 },
+  { q: -1, r: -1 },
+];
+
+export function edgeCount(orientation: GridOrientation): 4 | 6 {
+  return orientation === 'square' ? 4 : 6;
 }
 
-/** Edge direction index (`0..5`) from `from` to immediate neighbor `to`, or `null` if not adjacent. */
-export function edgeDirection(from: AxialCoord, to: AxialCoord): number | null {
+export function fullEdgeMask(orientation: GridOrientation): number {
+  return orientation === 'square' ? 15 : 63;
+}
+
+export function edgeDeltas(orientation: GridOrientation): readonly AxialCoord[] {
+  return orientation === 'square' ? SQUARE_EDGE_DELTAS : HEX_EDGE_DELTAS;
+}
+
+/** Immediate edge-sharing neighbors of `hex`, in clockwise edge delta order. */
+export function hexNeighbors(hex: AxialCoord, orientation: GridOrientation = 'flat'): AxialCoord[] {
+  return edgeDeltas(orientation).map((d) => ({ q: hex.q + d.q, r: hex.r + d.r }));
+}
+
+/** All surrounding neighbors of `coord` (6 for hex, 8 including diagonals for square). */
+export function ringNeighbors(coord: AxialCoord, orientation: GridOrientation = 'flat'): AxialCoord[] {
+  const deltas = orientation === 'square' ? SQUARE_RING_DELTAS : HEX_EDGE_DELTAS;
+  return deltas.map((d) => ({ q: coord.q + d.q, r: coord.r + d.r }));
+}
+
+/** Edge direction index (`0..5` for hex, `0..3` for square) from `from` to immediate neighbor `to`, or `null`. */
+export function edgeDirection(
+  from: AxialCoord,
+  to: AxialCoord,
+  orientation: GridOrientation = 'flat',
+): number | null {
   const dq = to.q - from.q;
   const dr = to.r - from.r;
-  for (let i = 0; i < HEX_EDGE_DELTAS.length; i++) {
-    const d = HEX_EDGE_DELTAS[i]!;
+  const deltas = edgeDeltas(orientation);
+  for (let i = 0; i < deltas.length; i++) {
+    const d = deltas[i]!;
     if (d.q === dq && d.r === dr) return i;
   }
   return null;
 }
 
-/** Opposite edge direction index (`0..5`) across a shared hex boundary. */
-export function oppositeDirection(dir: number): number {
-  return (dir + 3) % 6;
+/** Opposite edge direction index across a shared cell boundary. */
+export function oppositeDirection(dir: number, orientation: GridOrientation = 'flat'): number {
+  const n = edgeCount(orientation);
+  return (dir + n / 2) % n;
 }
 
-/** Angle in radians from hex center to the midpoint of edge `dir` (`0..5`). */
-export function edgeAngle(orientation: HexOrientation, dir: number): number {
+/** Angle in radians from cell center to the midpoint of edge `dir`. */
+export function edgeAngle(orientation: GridOrientation, dir: number): number {
+  if (orientation === 'square') {
+    return -Math.PI / 2 + (Math.PI / 2) * dir;
+  }
   const start = orientation === 'flat' ? -Math.PI / 2 : (-2 * Math.PI) / 3;
   return start + (Math.PI / 3) * dir;
 }
 
-/** Transforms a 6-bit edge mask under a horizontal mirror (`scaleX = -1`). */
-export function flipEdgeMaskX(mask: number, orientation: HexOrientation): number {
+/** Transforms an edge mask under a horizontal mirror (`scaleX = -1`). */
+export function flipEdgeMaskX(mask: number, orientation: GridOrientation): number {
+  const n = edgeCount(orientation);
   let out = 0;
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     if ((mask & (1 << d)) === 0) continue;
-    const mapped = orientation === 'flat' ? (6 - d) % 6 : (7 - d) % 6;
+    const mapped = orientation === 'square'
+      ? (4 - d) % 4
+      : orientation === 'flat'
+        ? (6 - d) % 6
+        : (7 - d) % 6;
     out |= 1 << mapped;
   }
   return out;
 }
 
-/** Transforms a 6-bit edge mask under a vertical mirror (`scaleY = -1`). */
-export function flipEdgeMaskY(mask: number, orientation: HexOrientation): number {
+/** Transforms an edge mask under a vertical mirror (`scaleY = -1`). */
+export function flipEdgeMaskY(mask: number, orientation: GridOrientation): number {
+  const n = edgeCount(orientation);
   let out = 0;
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     if ((mask & (1 << d)) === 0) continue;
-    const mapped = orientation === 'flat' ? (9 - d) % 6 : (10 - d) % 6;
+    const mapped = orientation === 'square'
+      ? (6 - d) % 4
+      : orientation === 'flat'
+        ? (9 - d) % 6
+        : (10 - d) % 6;
     out |= 1 << mapped;
   }
   return out;
 }
 
-/** Rotates a 6-bit edge mask clockwise by `steps` 60° increments (`0..5`). */
-export function rotateEdgeMask(mask: number, steps: number): number {
-  const s = ((steps % 6) + 6) % 6;
-  if (s === 0) return mask & 63;
+/** Rotates an edge mask clockwise by `steps` increments (`60°` for hex, `90°` for square). */
+export function rotateEdgeMask(mask: number, steps: number, orientation: GridOrientation = 'flat'): number {
+  const n = edgeCount(orientation);
+  const full = fullEdgeMask(orientation);
+  const s = ((steps % n) + n) % n;
+  if (s === 0) return mask & full;
   let out = 0;
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < n; d++) {
     if ((mask & (1 << d)) === 0) continue;
-    out |= 1 << ((d + s) % 6);
+    out |= 1 << ((d + s) % n);
   }
   return out;
 }
 
-/** Axial grid distance (minimum number of hex steps) between `a` and `b`. */
-export function hexDistance(a: AxialCoord, b: AxialCoord): number {
+/** Grid step distance between `a` and `b` (hex steps for hex, Manhattan steps for square). */
+export function hexDistance(a: AxialCoord, b: AxialCoord, orientation: GridOrientation = 'flat'): number {
   const dq = a.q - b.q;
   const dr = a.r - b.r;
+  if (orientation === 'square') {
+    return Math.abs(dq) + Math.abs(dr);
+  }
   const ds = -dq - dr;
   return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(ds));
 }
@@ -195,10 +295,35 @@ function roundCube(fq: number, fr: number, fs: number): AxialCoord {
 }
 
 /**
- * Contiguous chain of adjacent hexes from `a` to `b` (inclusive), used so fast
- * pointer drags never skip intermediate hexes when drawing roads or rivers.
+ * Contiguous chain of edge-adjacent cells from `a` to `b` (inclusive), used so fast
+ * pointer drags never skip intermediate cells when drawing roads or rivers.
  */
-export function hexLine(a: AxialCoord, b: AxialCoord): AxialCoord[] {
+export function hexLine(a: AxialCoord, b: AxialCoord, orientation: GridOrientation = 'flat'): AxialCoord[] {
+  if (orientation === 'square') {
+    const dx = b.q - a.q;
+    const dy = b.r - a.r;
+    const nx = Math.abs(dx);
+    const ny = Math.abs(dy);
+    const sx = Math.sign(dx);
+    const sy = Math.sign(dy);
+    const out: AxialCoord[] = [{ q: a.q, r: a.r }];
+    let x = a.q;
+    let y = a.r;
+    let ix = 0;
+    let iy = 0;
+    while (ix < nx || iy < ny) {
+      if (iy === ny || (ix < nx && (1 + 2 * ix) * ny <= (1 + 2 * iy) * nx)) {
+        x += sx;
+        ix += 1;
+      } else {
+        y += sy;
+        iy += 1;
+      }
+      out.push({ q: x, r: y });
+    }
+    return out;
+  }
+
   const n = hexDistance(a, b);
   if (n === 0) return [{ q: a.q, r: a.r }];
   // Tiny deterministic nudge breaks ties consistently on hex-edge midpoints.
@@ -223,6 +348,15 @@ export function fogVariantIndex(q: number, r: number, variantCount = 3): number 
 }
 
 export function hexVertices(layout: HexLayout, center: Point): Point[] {
+  if (layout.orientation === 'square') {
+    const half = layout.size / 2;
+    return [
+      { x: center.x - half, y: center.y - half },
+      { x: center.x + half, y: center.y - half },
+      { x: center.x + half, y: center.y + half },
+      { x: center.x - half, y: center.y + half },
+    ];
+  }
   const radius = hexCircumradius(layout.size);
   const startAngle = layout.orientation === 'pointy' ? -Math.PI / 2 : 0;
   const vertices: Point[] = [];
@@ -237,7 +371,7 @@ export function hexVertices(layout: HexLayout, center: Point): Point[] {
 }
 
 /**
- * Rendered pixel dimensions of a hex tile sprite on `layout` at `scale`,
+ * Rendered pixel dimensions of a tile sprite on `layout` at `scale`,
  * preserving image aspect ratio so 2.5D bevels and tall features keep proportions.
  */
 export function hexTileSpriteSize(
@@ -250,6 +384,14 @@ export function hexTileSpriteSize(
   const extent = hexCellExtent(layout);
   const w = textureWidth > 0 ? textureWidth : 1;
   const h = textureHeight > 0 ? textureHeight : 1;
+  if (layout.orientation === 'square') {
+    if (h >= w) {
+      const width = extent.width * safeScale;
+      return { width, height: width * (h / w) };
+    }
+    const height = extent.height * safeScale;
+    return { width: height * (w / h), height };
+  }
   if (layout.orientation === 'flat') {
     const width = extent.width * safeScale;
     return { width, height: width * (h / w) };

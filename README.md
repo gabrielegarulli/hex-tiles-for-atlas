@@ -2,11 +2,11 @@
 
 Hex Tiles for Atlas is a community extension. It is not made, endorsed or supported by Atlas VTT or Atlas Online. [Get support here](https://github.com/gabrielegarulli/hex-tiles-for-atlas/issues).
 
-An Obsidian plugin that paints 2.5D hex terrain tiles onto the hex grids of
+An Obsidian plugin that paints 2.5D terrain tiles onto the hex and square grids of
 Atlas VTT scenes. Pick a tile from a folder in
 your vault and click or drag across the grid. Tiles interlock from top to
 bottom, so the taller art on each tile overlaps the row behind it the way a
-hand-drawn hex map does.
+hand-drawn map does.
 
 It is still young. Please [report what you find](../../issues).
 
@@ -32,7 +32,7 @@ Each scene, and each level of a scene, keeps its own tiles and fog.
 
 - **Obsidian 1.13 or later on a computer** (Windows, macOS or Linux). The plugin doesn't run
   on phones or tablets.
-- **The Atlas VTT plugin**, with a scene that has a **hex grid**.
+- **The Atlas VTT plugin**, with a scene that has a **hex or square grid**.
 - **Tile images** in your vault: PNG, WebP, JPEG or AVIF. The plugin looks in
   `atlas-vtt/assets/hex-tiles` first, and you can choose any folder from the
   toolbar. No art comes with the plugin.
@@ -61,7 +61,7 @@ Until it is, install it with BRAT or from a release.
 
 ## Using it
 
-Open an Atlas VTT scene with a hex grid. The Hex Tiles toolbar appears at the
+Open an Atlas VTT scene with a hex or square grid. The Hex Tiles toolbar appears at the
 bottom right of the map. If it doesn't, click the hexagon in the ribbon or run
 **Toggle Hex Tiles bar** from the command palette. **Reset Hex Tiles toolbar
 position** brings a toolbar you dragged off screen back.
@@ -102,9 +102,9 @@ roads and rivers.
    edges.
 3. Open the toolbar's **Road & river overlays** button (the layers icon beside
    Road and River) to pick a folder, inspect or override which image is linked
-   to each of the 12 predefined path shapes (with 60° rotate and flip controls
-   for packs that only ship one orientation per shape), and set the overlay
-   scale (**Match tile**, **Auto-fit**, or custom). You can also set the
+   to each canonical path shape (12 hex shapes with 60° rotate and flip
+   controls, or 5 square shapes with 90° rotate and flip controls), and set the
+   overlay scale (**Match tile**, **Auto-fit**, or custom). You can also set the
    default folders in **Settings → Hex Tiles for Atlas**.
 
 ## What it reads and writes

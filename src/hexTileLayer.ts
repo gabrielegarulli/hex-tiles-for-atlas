@@ -13,6 +13,7 @@ import {
   axialKey,
   axialToPixel,
   fogVariantIndex,
+  fullEdgeMask,
   hexCellExtent,
   hexLayerZIndex,
   hexTileSpriteSize,
@@ -26,7 +27,7 @@ import {
   compositePathRecipe,
   drawBuiltInPath,
   listPathImages,
-  PATH_SHAPES,
+  pathShapesForOrientation,
   resolvePathFolder,
   type PathRecipe,
 } from './pathAssets';
@@ -36,7 +37,7 @@ import {
   sceneLevelKey,
   type HexTileStore,
 } from './tileStore';
-import type { AxialCoord, HexLayout, HexOrientation, HexPathCell, HexTile, PathKind, PathShapeId } from './types';
+import type { AxialCoord, GridOrientation, HexLayout, HexPathCell, HexTile, PathKind, PathShapeId } from './types';
 
 /** Sits above mapImage (-2) and liquids (-1), below drawings (-0.5), grid, tokens, lighting & fog. */
 const HEX_TILES_Z_INDEX = -0.6;
@@ -61,15 +62,15 @@ export interface PathBankSummary {
   readonly usingBuiltIn: boolean;
   readonly coveredMasks: number;
   readonly autoScale: number | null;
-  readonly assetOrientation: HexOrientation | null;
+  readonly assetOrientation: GridOrientation | null;
   readonly byShape: Partial<Record<PathShapeId, PathShapeAutoSummary>>;
 }
 
 interface PathRenderBank {
   source: string | null;
   loadingSource: string | null;
-  orientation: HexOrientation | null;
-  assetOrientation: HexOrientation | null;
+  orientation: GridOrientation | null;
+  assetOrientation: GridOrientation | null;
   autoScale: number | null;
   usingBuiltIn: boolean;
   canvases: Map<string, HTMLCanvasElement>;
@@ -327,7 +328,7 @@ export class HexTileLayer {
   preloadPaths(kind: PathKind): void {
     if (this.destroyed) return;
     const snap = this.handle.readState();
-    const orientation: HexOrientation = snap.layout?.orientation ?? 'flat';
+    const orientation: GridOrientation = snap.layout?.orientation ?? 'flat';
     const resolved = this.resolvePathBankSource(kind, orientation);
     const bank = this.pathBanks[kind];
     if (bank.source !== resolved.source) {
@@ -339,14 +340,26 @@ export class HexTileLayer {
   getPathVariantCount(kind: PathKind, mask: number): number {
     const bank = this.pathBanks[kind];
     if (bank.usingBuiltIn) return 1;
-    return Math.max(1, bank.recipes.get(mask & 63)?.length ?? 1);
+    const full = fullEdgeMask(bank.orientation ?? 'flat');
+    return Math.max(1, bank.recipes.get(mask & full)?.length ?? 1);
   }
 
   /** Snapshot of the currently classified folder & auto-matched shapes for the toolbar UI. */
   getPathBankSummary(kind: PathKind): PathBankSummary {
     const bank = this.pathBanks[kind];
+    const orientation = this.handle.readState().layout?.orientation ?? bank.orientation ?? 'flat';
+    if (bank.orientation !== null && bank.orientation !== orientation) {
+      return {
+        ready: false,
+        usingBuiltIn: true,
+        coveredMasks: 0,
+        autoScale: null,
+        assetOrientation: null,
+        byShape: {},
+      };
+    }
     const byShape: Partial<Record<PathShapeId, PathShapeAutoSummary>> = {};
-    for (const shape of PATH_SHAPES) {
+    for (const shape of pathShapesForOrientation(orientation)) {
       const variants = bank.recipes.get(shape.canonicalMask);
       if (!variants || variants.length === 0) {
         byShape[shape.id] = { imagePath: null, composite: false, variantCount: 0 };
@@ -371,7 +384,7 @@ export class HexTileLayer {
 
   private resolvePathBankSource(
     kind: PathKind,
-    orientation: HexOrientation,
+    orientation: GridOrientation,
   ): { folder: string; folderPaths: string[]; boundPaths: string[]; source: string } {
     const prefs = this.store.getPreferences();
     const configured = kind === 'road' ? prefs.roadFolder : prefs.riverFolder;
@@ -379,13 +392,15 @@ export class HexTileLayer {
     const folder = resolvePathFolder(this.app, configured, defaultFolder, prefs.folder, kind);
     const folderPaths = listPathImages(this.app, folder);
     const mappings = this.store.getPathMappings(kind);
-    const boundEntries = Object.entries(mappings)
+    const relevantIds = new Set<string>(pathShapesForOrientation(orientation).map((s) => s.id));
+    const relevantEntries = Object.entries(mappings).filter(([shapeId]) => relevantIds.has(shapeId));
+    const boundEntries = relevantEntries
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([shapeId, b]) => `${shapeId}=${b?.imagePath ?? ''}:${b?.rotation ?? 0}:${b?.flipX === true ? 1 : 0}`);
     const boundPaths = Array.from(
       new Set(
-        Object.values(mappings)
-          .map((b) => b?.imagePath ?? '')
+        relevantEntries
+          .map(([, b]) => b?.imagePath ?? '')
           .filter((p) => p.trim() !== ''),
       ),
     );
@@ -412,6 +427,12 @@ export class HexTileLayer {
     if (bank.source !== resolved.source) {
       this.ensurePathBank(kind, layout.orientation, resolved.source, resolved.folderPaths, resolved.boundPaths);
       if (bank.source === null) return;
+      if (bank.orientation !== layout.orientation) {
+        // The grid changed type (hex <-> square) and the new bank is still loading: the
+        // old sprites sit on the previous grid's cell positions, so take them down now.
+        this.clearPathSprites(kind);
+        return;
+      }
     }
 
     const sublayer: 1 | 2 = kind === 'river' ? 1 : 2;
@@ -465,7 +486,7 @@ export class HexTileLayer {
 
   private ensurePathBank(
     kind: PathKind,
-    orientation: HexOrientation,
+    orientation: GridOrientation,
     source: string,
     folderPaths: readonly string[],
     boundPaths: readonly string[],
@@ -541,7 +562,7 @@ export class HexTileLayer {
 
         const mappings = this.store.getPathMappings(kind);
         const validMappings: typeof mappings = {};
-        for (const shape of PATH_SHAPES) {
+        for (const shape of pathShapesForOrientation(orientation)) {
           const b = mappings[shape.id];
           if (b && bank.canvases.has(b.imagePath)) {
             (validMappings as Record<string, typeof b>)[shape.id] = b;
@@ -579,10 +600,10 @@ export class HexTileLayer {
     kind: PathKind,
     bank: PathRenderBank,
     cell: HexPathCell,
-    orientation: HexOrientation,
+    orientation: GridOrientation,
     kit: PixiKit,
   ): { texture: PixiTexture; texKey: string; isBuiltIn: boolean } | null {
-    const mask = cell.mask & 63;
+    const mask = cell.mask & fullEdgeMask(orientation);
     if (mask === 0) return null;
 
     if (bank.usingBuiltIn) {
@@ -611,16 +632,18 @@ export class HexTileLayer {
     }
 
     const variantIdx = ((cell.variant % variants.length) + variants.length) % variants.length;
-    const needsShift = !bank.pinnedMasks.has(mask)
+    const needsShift = orientation !== 'square'
+      && !bank.pinnedMasks.has(mask)
       && bank.assetOrientation !== null
+      && bank.assetOrientation !== 'square'
       && bank.assetOrientation !== orientation;
     const extraAngleRad = needsShift
       ? (bank.assetOrientation === 'flat' ? -Math.PI / 6 : Math.PI / 6)
       : 0;
-    const texKey = `${mask}:${variantIdx}:${needsShift ? 's' : 'n'}`;
+    const texKey = `${orientation}:${mask}:${variantIdx}:${needsShift ? 's' : 'n'}`;
     let texture = bank.textures.get(texKey);
     if (!texture) {
-      const canvas = compositePathRecipe(variants[variantIdx]!, bank.canvases, extraAngleRad);
+      const canvas = compositePathRecipe(variants[variantIdx]!, bank.canvases, extraAngleRad, orientation);
       if (!canvas) return null;
       texture = kit.textureFromCanvas(canvas);
       bank.textures.set(texKey, texture);

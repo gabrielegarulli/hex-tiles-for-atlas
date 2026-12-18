@@ -4,7 +4,7 @@ import { clampScale, HEX_TILE_SCALE_RANGE, hexesInMapRect, SCALE_PRESETS } from 
 import type { PathBankSummary } from './hexTileLayer';
 import { renderPathMappingPanel } from './pathMappingPanel';
 import { sceneLevelKey, type HexTileStore } from './tileStore';
-import type { PathKind, ToolbarPosition, ToolPreferences } from './types';
+import type { GridOrientation, PathKind, ToolbarPosition, ToolPreferences } from './types';
 
 const IMAGE_FILE_RE = /\.(png|webp|jpe?g|avif)$/i;
 const EDGE_MARGIN = 12;
@@ -73,7 +73,7 @@ export class HexTileToolbar {
     if (e.composedPath().includes(this.root)) return;
     this.openPopover = null;
     this.renderPopover();
-    this.renderBar(this.handle.readState().layout !== null);
+    this.renderBar(this.handle.readState().layout?.orientation ?? null);
   };
 
   private readonly onWinPointerMove = (e: PointerEvent): void => this.handleDragMove(e);
@@ -160,7 +160,7 @@ export class HexTileToolbar {
     if (!this.openPopover) return;
     this.openPopover = null;
     this.renderPopover();
-    this.renderBar(this.handle.readState().layout !== null);
+    this.renderBar(this.handle.readState().layout?.orientation ?? null);
   }
 
   getPrefs(): Readonly<ToolPreferences> {
@@ -286,7 +286,12 @@ export class HexTileToolbar {
   private ensureDefaultSelection(): void {
     const { folders, byFolder } = collectVaultFolders(this.app);
     if (!byFolder.has(this.prefs.folder) && folders.length > 0) {
-      this.prefs.folder = folders.find((f) => /hex/i.test(f)) ?? folders[0]!;
+      const isSquare = this.handle.readState().layout?.orientation === 'square';
+      this.prefs.folder = (isSquare
+        ? folders.find((f) => /square/i.test(f))
+        : folders.find((f) => /hex/i.test(f)))
+        ?? folders.find((f) => /tile/i.test(f))
+        ?? folders[0]!;
     }
     const list = byFolder.get(this.prefs.folder) ?? [];
     if (!this.prefs.imagePath || !list.some((t) => t.path === this.prefs.imagePath)) {
@@ -370,6 +375,10 @@ export class HexTileToolbar {
     }
 
     const scopeKey = this.currentScopeKey();
+    if (this.active && !snap.layout) {
+      this.setActive(false);
+      return;
+    }
     if (this.active && this.prefs.mode === 'reveal' && (!scopeKey || !this.store.isFogEnabled(scopeKey))) {
       this.prefs.mode = 'paint';
       this.setActive(false);
@@ -378,13 +387,16 @@ export class HexTileToolbar {
 
     this.ensureDefaultSelection();
     this.syncMetricsFromAtlas();
-    this.renderBar(snap.layout !== null);
+    this.renderBar(snap.layout?.orientation ?? null);
     const activeEl = this.root.ownerDocument.activeElement;
     // By tag name: `instanceof HTMLInputElement` fails for an input in a popout
     // window, and Obsidian's cross-window `instanceOf` is deprecated.
     const inputType = activeEl?.tagName === 'INPUT' ? (activeEl.getAttribute('type') ?? 'text') : null;
     const typingInPopover = (inputType === 'number' || inputType === 'search' || inputType === 'text')
       && this.popoverEl.contains(activeEl);
+    if (this.openPopover === 'paths') {
+      this.pathBridge?.preloadPaths(this.pathPopoverTab);
+    }
     if (!typingInPopover) this.renderPopover();
     this.applyPosition();
   }
@@ -404,7 +416,10 @@ export class HexTileToolbar {
     else this.setActive(true);
   }
 
-  private renderBar(hasHexGrid: boolean): void {
+  private renderBar(orientation: GridOrientation | null): void {
+    const hasGrid = orientation !== null;
+    const isSquare = orientation === 'square';
+    const cellPlural = isSquare ? 'squares' : 'hexes';
     const scopeKey = this.currentScopeKey();
     const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
     const roads = scopeKey ? this.store.getPaths(scopeKey, 'road') : [];
@@ -431,26 +446,26 @@ export class HexTileToolbar {
     // Paint / Road / River / Road & River overlays / Erase / Fog & Reveal
     const paintBtn = this.makeIconBtn(
       'paintbrush',
-      'Paint hex tiles',
-      hasHexGrid ? 'Click or drag · Alt / right-click erases' : 'Switch to a hex grid to paint',
+      isSquare ? 'Paint square tiles' : 'Paint hex tiles',
+      hasGrid ? 'Click or drag · Alt / right-click erases' : 'Enable a square or hex grid to paint',
       this.active && this.prefs.mode === 'paint',
-      !hasHexGrid,
+      !hasGrid,
       () => this.toggleMode('paint'),
     );
     const roadBtn = this.makeIconBtn(
       'route',
       'Draw roads',
-      hasHexGrid ? 'Drag across hexes · click to cycle style · Alt / right-click erases' : 'Switch to a hex grid to draw roads',
+      hasGrid ? `Drag across ${cellPlural} · click to cycle style · Alt / right-click erases` : 'Enable a square or hex grid to draw roads',
       this.active && this.prefs.mode === 'road',
-      !hasHexGrid,
+      !hasGrid,
       () => this.toggleMode('road'),
     );
     const riverBtn = this.makeIconBtn(
       'waves',
       'Draw rivers',
-      hasHexGrid ? 'Drag across hexes · click to cycle style · Alt / right-click erases' : 'Switch to a hex grid to draw rivers',
+      hasGrid ? `Drag across ${cellPlural} · click to cycle style · Alt / right-click erases` : 'Enable a square or hex grid to draw rivers',
       this.active && this.prefs.mode === 'river',
-      !hasHexGrid,
+      !hasGrid,
       () => this.toggleMode('river'),
     );
     const pathLayersBtn = this.makeIconBtn(
@@ -465,17 +480,17 @@ export class HexTileToolbar {
         this.openPopover = this.openPopover === 'paths' ? null : 'paths';
         if (this.openPopover === 'paths') this.pathBridge?.preloadPaths(this.pathPopoverTab);
         this.renderPopover();
-        this.renderBar(hasHexGrid);
+        this.renderBar(orientation);
         this.positionPopover();
       },
       this.openPopover === 'paths',
     );
     const eraseBtn = this.makeIconBtn(
       'eraser',
-      'Erase hex tiles',
-      hasHexGrid ? 'Click or drag to remove tiles, roads & rivers' : 'Switch to a hex grid to erase',
+      isSquare ? 'Erase square tiles' : 'Erase hex tiles',
+      hasGrid ? 'Click or drag to remove tiles, roads & rivers' : 'Enable a square or hex grid to erase',
       this.active && this.prefs.mode === 'erase',
-      !hasHexGrid,
+      !hasGrid,
       () => this.toggleMode('erase'),
     );
 
@@ -483,7 +498,7 @@ export class HexTileToolbar {
     fogBtn.type = 'button';
     fogBtn.className = `aht-btn aht-fog-btn${revealing ? ' is-active' : (this.openPopover === 'fog' ? ' aht-choice is-active' : '')}${fogOn ? ' is-fog-on' : ''}`;
     fogBtn.setAttribute('aria-label', 'Fog of War & Reveal');
-    fogBtn.disabled = !hasHexGrid;
+    fogBtn.disabled = !hasGrid;
     setIcon(fogBtn, fogOn ? 'cloud' : 'cloud-off');
     if (fogOn && !revealing) {
       const dot = createSpan();
@@ -494,13 +509,13 @@ export class HexTileToolbar {
     this.attachTooltip(
       fogBtn,
       'Fog of War & Reveal',
-      revealing ? 'Revealing hexes · click for fog options' : (fogOn ? 'Fog ON · click to reveal or configure' : 'Fog OFF · click to turn on'),
+      revealing ? `Revealing ${cellPlural} · click for fog options` : (fogOn ? 'Fog ON · click to reveal or configure' : 'Fog OFF · click to turn on'),
     );
     fogBtn.addEventListener('click', () => {
       this.hideTooltip();
       this.openPopover = this.openPopover === 'fog' ? null : 'fog';
       this.renderPopover();
-      this.renderBar(hasHexGrid);
+      this.renderBar(orientation);
       this.positionPopover();
     });
 
@@ -517,14 +532,14 @@ export class HexTileToolbar {
       img.alt = '';
       paletteBtn.appendChild(img);
     } else {
-      setIcon(paletteBtn, 'hexagon');
+      setIcon(paletteBtn, isSquare ? 'square' : 'hexagon');
     }
     this.attachTooltip(paletteBtn, 'Tile palette', selectedEntry ? selectedEntry.name : 'Choose a tile image');
     paletteBtn.addEventListener('click', () => {
       this.hideTooltip();
       this.openPopover = this.openPopover === 'palette' ? null : 'palette';
       this.renderPopover();
-      this.renderBar(hasHexGrid);
+      this.renderBar(orientation);
       this.positionPopover();
     });
 
@@ -539,7 +554,7 @@ export class HexTileToolbar {
       this.hideTooltip();
       this.openPopover = this.openPopover === 'scale' ? null : 'scale';
       this.renderPopover();
-      this.renderBar(hasHexGrid);
+      this.renderBar(orientation);
       this.positionPopover();
     });
 
@@ -548,17 +563,17 @@ export class HexTileToolbar {
     // Fill map / Clear all (open Yes/No confirmation popover before applying)
     const fillBtn = this.makeIconBtn(
       'paint-bucket',
-      'Fill all hexes',
-      !hasHexGrid
-        ? 'Needs a hex grid'
-        : (pathMode ? 'Switch to Paint mode to fill hexes' : 'Cover the whole map with the selected tile'),
+      `Fill all ${cellPlural}`,
+      !hasGrid
+        ? 'Needs a square or hex grid'
+        : (pathMode ? `Switch to Paint mode to fill ${cellPlural}` : 'Cover the whole map with the selected tile'),
       false,
-      !hasHexGrid || !this.prefs.imagePath || pathMode !== null,
+      !hasGrid || !this.prefs.imagePath || pathMode !== null,
       () => {
         this.hideTooltip();
         this.openPopover = this.openPopover === 'confirm-fill' ? null : 'confirm-fill';
         this.renderPopover();
-        this.renderBar(hasHexGrid);
+        this.renderBar(orientation);
         this.positionPopover();
       },
       this.openPopover === 'confirm-fill',
@@ -566,14 +581,14 @@ export class HexTileToolbar {
     const clearBtn = this.makeIconBtn(
       'trash-2',
       'Clear all tiles',
-      totalPlaced > 0 ? this.formatClearSummary(tiles.length, roads.length, rivers.length) : 'No tiles, roads, or rivers placed',
+      totalPlaced > 0 ? this.formatClearSummary(tiles.length, roads.length, rivers.length, isSquare) : 'No tiles, roads, or rivers placed',
       false,
       totalPlaced === 0,
       () => {
         this.hideTooltip();
         this.openPopover = this.openPopover === 'confirm-clear' ? null : 'confirm-clear';
         this.renderPopover();
-        this.renderBar(hasHexGrid);
+        this.renderBar(orientation);
         this.positionPopover();
       },
       this.openPopover === 'confirm-clear',
@@ -628,11 +643,12 @@ export class HexTileToolbar {
     this.positionPopover();
   }
 
-  private formatClearSummary(tileCount: number, roadCount: number, riverCount: number): string {
+  private formatClearSummary(tileCount: number, roadCount: number, riverCount: number, isSquare = false): string {
     const parts: string[] = [];
+    const unit = (n: number): string => (isSquare ? (n === 1 ? 'square' : 'squares') : (n === 1 ? 'hex' : 'hexes'));
     if (tileCount > 0) parts.push(`${tileCount} tile${tileCount === 1 ? '' : 's'}`);
-    if (roadCount > 0) parts.push(`${roadCount} road hex${roadCount === 1 ? '' : 'es'}`);
-    if (riverCount > 0) parts.push(`${riverCount} river hex${riverCount === 1 ? '' : 'es'}`);
+    if (roadCount > 0) parts.push(`${roadCount} road ${unit(roadCount)}`);
+    if (riverCount > 0) parts.push(`${riverCount} river ${unit(riverCount)}`);
     return `Remove ${parts.join(', ')}`;
   }
 
@@ -785,7 +801,7 @@ export class HexTileToolbar {
       this.prefs.scale = clampScale(next);
       this.store.setPreferences({ scale: this.prefs.scale });
       if (syncInput) input.value = this.prefs.scale.toFixed(2);
-      this.renderBar(this.handle.readState().layout !== null);
+      this.renderBar(this.handle.readState().layout?.orientation ?? null);
     };
 
     minusBtn.addEventListener('click', () => updateScale(this.prefs.scale - HEX_TILE_SCALE_RANGE.step, true));
@@ -822,7 +838,7 @@ export class HexTileToolbar {
       if (scopeKey) this.store.setAllScale(scopeKey, this.prefs.scale);
       this.openPopover = null;
       this.renderPopover();
-      this.renderBar(this.handle.readState().layout !== null);
+      this.renderBar(this.handle.readState().layout?.orientation ?? null);
     });
 
     wrap.append(label, row, presets, applyBtn);
@@ -830,6 +846,8 @@ export class HexTileToolbar {
   }
 
   private renderFogPopover(): void {
+    const isSquare = this.handle.readState().layout?.orientation === 'square';
+    const cellPlural = isSquare ? 'squares' : 'hexes';
     const scopeKey = this.currentScopeKey();
     const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
     const fogOn = scopeKey ? this.store.isFogEnabled(scopeKey) : false;
@@ -841,8 +859,8 @@ export class HexTileToolbar {
     wrap.className = 'aht-fog-panel';
 
     const fogRow = this.makeToggleRow(
-      'Hex Fog of War',
-      fogOn ? `${revealedCount} / ${tiles.length} discovered` : 'Cover undiscovered hexes with clouds',
+      isSquare ? 'Tile Fog of War' : 'Hex Fog of War',
+      fogOn ? `${revealedCount} / ${tiles.length} discovered` : `Cover undiscovered ${cellPlural} with clouds`,
       fogOn,
       (next) => {
         if (!scopeKey) return;
@@ -860,7 +878,7 @@ export class HexTileToolbar {
 
     const ringRow = this.makeToggleRow(
       'Reveal adjacent ring',
-      'Clicking a hex also reveals its 6 neighbors',
+      isSquare ? 'Clicking a square also reveals its 8 neighbors' : 'Clicking a hex also reveals its 6 neighbors',
       savedPrefs.revealRing === true,
       (next) => this.store.setPreferences({ revealRing: next }),
       !fogOn,
@@ -872,7 +890,7 @@ export class HexTileToolbar {
     const hideAllBtn = createEl('button');
     hideAllBtn.type = 'button';
     hideAllBtn.className = 'aht-preset-btn';
-    hideAllBtn.textContent = 'Hide all hexes';
+    hideAllBtn.textContent = `Hide all ${cellPlural}`;
     hideAllBtn.disabled = !fogOn || revealedCount === 0;
     hideAllBtn.addEventListener('click', () => {
       if (scopeKey) this.store.hideAll(scopeKey);
@@ -881,7 +899,7 @@ export class HexTileToolbar {
     const revealAllBtn = createEl('button');
     revealAllBtn.type = 'button';
     revealAllBtn.className = 'aht-preset-btn';
-    revealAllBtn.textContent = 'Reveal all hexes';
+    revealAllBtn.textContent = `Reveal all ${cellPlural}`;
     revealAllBtn.disabled = !fogOn || tiles.length === 0 || revealedCount >= tiles.length;
     revealAllBtn.addEventListener('click', () => {
       if (scopeKey) this.store.revealAll(scopeKey);
@@ -892,7 +910,7 @@ export class HexTileToolbar {
     const revealToolBtn = createEl('button');
     revealToolBtn.type = 'button';
     revealToolBtn.className = 'aht-apply-btn';
-    revealToolBtn.textContent = revealing ? 'Stop revealing hexes' : 'Reveal hexes (click / drag · Alt re-hides)';
+    revealToolBtn.textContent = revealing ? `Stop revealing ${cellPlural}` : `Reveal ${cellPlural} (click / drag · Alt re-hides)`;
     revealToolBtn.disabled = !fogOn;
     revealToolBtn.addEventListener('click', () => {
       this.openPopover = null;
@@ -911,15 +929,18 @@ export class HexTileToolbar {
 
   private renderConfirmFillPopover(): void {
     const snap = this.handle.readState();
+    const isSquare = snap.layout?.orientation === 'square';
+    const cellNoun = isSquare ? 'square' : 'hex';
+    const cellPlural = isSquare ? 'squares' : 'hexes';
     const rect = this.handle.getMapRect();
-    const hexCount = snap.layout && rect ? hexesInMapRect(snap.layout, rect).length : 0;
+    const cellCount = snap.layout && rect ? hexesInMapRect(snap.layout, rect).length : 0;
     const tileName = this.prefs.imagePath?.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'the selected tile';
 
     this.renderConfirmPopover(
-      'Fill all hexes?',
-      hexCount > 0
-        ? `This will fill ${hexCount} hexes on this map with "${tileName}", replacing any tiles already placed.`
-        : `This will fill every hex on this map with "${tileName}", replacing any tiles already placed.`,
+      `Fill all ${cellPlural}?`,
+      cellCount > 0
+        ? `This will fill ${cellCount} ${cellPlural} on this map with "${tileName}", replacing any tiles already placed.`
+        : `This will fill every ${cellNoun} on this map with "${tileName}", replacing any tiles already placed.`,
       'Yes, fill all',
       false,
       () => {
@@ -931,11 +952,12 @@ export class HexTileToolbar {
   }
 
   private renderConfirmClearPopover(): void {
+    const isSquare = this.handle.readState().layout?.orientation === 'square';
     const scopeKey = this.currentScopeKey();
     const tileCount = scopeKey ? this.store.getTiles(scopeKey).length : 0;
     const roadCount = scopeKey ? this.store.getPaths(scopeKey, 'road').length : 0;
     const riverCount = scopeKey ? this.store.getPaths(scopeKey, 'river').length : 0;
-    const summary = this.formatClearSummary(tileCount, roadCount, riverCount);
+    const summary = this.formatClearSummary(tileCount, roadCount, riverCount, isSquare);
 
     this.renderConfirmPopover(
       'Clear all tiles?',
