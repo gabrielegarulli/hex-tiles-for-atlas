@@ -13,12 +13,24 @@ const SQRT3 = Math.sqrt(3);
 export const MAX_HEX_TILES = 10_000;
 export const DEFAULT_HEX_TILE_SCALE = 1.07;
 export const HEX_TILE_SCALE_RANGE = { min: 0.5, max: 3, step: 0.01 } as const;
-export const SCALE_PRESETS = [1, 1.07, 1.95] as const;
+export const DEFAULT_TILE_SPAN = 1;
+export const TILE_SPAN_RANGE = { min: 1, max: 12 } as const;
 
 export function clampScale(scale: number): number {
   if (!Number.isFinite(scale)) return DEFAULT_HEX_TILE_SCALE;
   const clamped = Math.min(HEX_TILE_SCALE_RANGE.max, Math.max(HEX_TILE_SCALE_RANGE.min, scale));
   return Math.round(clamped * 100) / 100;
+}
+
+export function clampSpan(span: number): number {
+  if (!Number.isFinite(span)) return DEFAULT_TILE_SPAN;
+  return Math.min(TILE_SPAN_RANGE.max, Math.max(TILE_SPAN_RANGE.min, Math.round(span)));
+}
+
+/** Number of hex cells in a hex cluster of radius `span - 1` (`1`, `7`, `19`, ...). */
+export function hexClusterCellCount(span: number): number {
+  const radius = clampSpan(span) - 1;
+  return 1 + 3 * radius * (radius + 1);
 }
 
 export function isHexGridType(type: unknown): type is HexGridType {
@@ -444,4 +456,344 @@ export function hexesInMapRect(layout: HexLayout, rect: MapRect): AxialCoord[] {
     }
   }
   return coords;
+}
+
+/**
+ * Every grid cell covered by a tile anchored at `anchor` with footprint `span`:
+ * - Square grids: `span×span` block anchored at top-left `(q, r)`.
+ * - Hex grids: hex cluster centered at `(q, r)` with hex distance `<= span - 1`.
+ */
+export function tileFootprintCells(
+  anchor: AxialCoord,
+  span: number,
+  orientation: GridOrientation,
+): AxialCoord[] {
+  const n = clampSpan(span);
+  if (n === 1) return [{ q: anchor.q, r: anchor.r }];
+
+  const out: AxialCoord[] = [];
+  if (orientation === 'square') {
+    for (let dr = 0; dr < n; dr++) {
+      for (let dq = 0; dq < n; dq++) {
+        out.push({ q: anchor.q + dq, r: anchor.r + dr });
+      }
+    }
+    return out;
+  }
+
+  const radius = n - 1;
+  for (let dq = -radius; dq <= radius; dq++) {
+    const rMin = Math.max(-radius, -dq - radius);
+    const rMax = Math.min(radius, -dq + radius);
+    for (let dr = rMin; dr <= rMax; dr++) {
+      out.push({ q: anchor.q + dq, r: anchor.r + dr });
+    }
+  }
+  return out;
+}
+
+/** True when `cell` falls anywhere inside `tile`'s footprint. */
+export function tileCoversCell(
+  tile: { readonly q: number; readonly r: number; readonly span?: number | undefined },
+  cell: AxialCoord,
+  orientation: GridOrientation,
+): boolean {
+  const n = clampSpan(tile.span ?? DEFAULT_TILE_SPAN);
+  if (n === 1) return tile.q === cell.q && tile.r === cell.r;
+  if (orientation === 'square') {
+    return (
+      cell.q >= tile.q
+      && cell.q < tile.q + n
+      && cell.r >= tile.r
+      && cell.r < tile.r + n
+    );
+  }
+  return hexDistance(tile, cell, orientation) <= n - 1;
+}
+
+/** True when two tile footprints share at least one grid cell. */
+export function tilesOverlap(
+  a: { readonly q: number; readonly r: number; readonly span?: number | undefined },
+  b: { readonly q: number; readonly r: number; readonly span?: number | undefined },
+  orientation: GridOrientation,
+): boolean {
+  const aSpan = clampSpan(a.span ?? DEFAULT_TILE_SPAN);
+  const bSpan = clampSpan(b.span ?? DEFAULT_TILE_SPAN);
+  if (orientation === 'square') {
+    return (
+      a.q < b.q + bSpan
+      && b.q < a.q + aSpan
+      && a.r < b.r + bSpan
+      && b.r < a.r + aSpan
+    );
+  }
+  return hexDistance(a, b, orientation) <= (aSpan - 1) + (bSpan - 1);
+}
+
+/** World-space center of a tile's footprint (exact block center for `N×N` squares, center of `(q, r)` for hexes). */
+export function tileFootprintCenter(layout: HexLayout, anchor: AxialCoord, span: number): Point {
+  const n = clampSpan(span);
+  const base = axialToPixel(layout, anchor);
+  if (layout.orientation === 'square' && n > 1) {
+    const shift = ((n - 1) * layout.size) / 2;
+    return { x: base.x + shift, y: base.y + shift };
+  }
+  return base;
+}
+
+/**
+ * Rendered pixel dimensions of a tile sprite covering `span` cells at `scale`:
+ * scales cleanly to `N × extent` for square grids and `(2 * (span - 1) + 1) × extent`
+ * for hex clusters, then multiplies by `scale` while preserving image aspect ratio.
+ */
+export function tileFootprintSpriteSize(
+  layout: HexLayout,
+  textureWidth: number,
+  textureHeight: number,
+  scale: number = DEFAULT_HEX_TILE_SCALE,
+  span: number = DEFAULT_TILE_SPAN,
+): { width: number; height: number } {
+  const n = clampSpan(span);
+  const factor = layout.orientation === 'square' ? n : 2 * (n - 1) + 1;
+  const base = hexTileSpriteSize(layout, textureWidth, textureHeight, scale);
+  return { width: base.width * factor, height: base.height * factor };
+}
+
+/**
+ * Closed outer perimeter polygon of a tile's footprint in world coordinates:
+ * - Square `N×N`: 4 corners of the full `N×N` rectangle.
+ * - Hex cluster of radius `R = span - 1`: ordered closed perimeter of `6 * (2R + 1)` vertices.
+ */
+export function tileFootprintOutline(layout: HexLayout, anchor: AxialCoord, span: number): Point[] {
+  const n = clampSpan(span);
+  if (layout.orientation === 'square') {
+    const x0 = layout.originX + anchor.q * layout.size;
+    const y0 = layout.originY + anchor.r * layout.size;
+    const extent = n * layout.size;
+    return [
+      { x: x0, y: y0 },
+      { x: x0 + extent, y: y0 },
+      { x: x0 + extent, y: y0 + extent },
+      { x: x0, y: y0 + extent },
+    ];
+  }
+  if (n === 1) {
+    return hexVertices(layout, axialToPixel(layout, anchor));
+  }
+
+  const cells = tileFootprintCells(anchor, n, layout.orientation);
+  const cellSet = new Set(cells.map(axialKey));
+  const ptKey = (p: Point): string => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
+  const nextByStart = new Map<string, { from: Point; to: Point }>();
+
+  for (const cell of cells) {
+    const verts = hexVertices(layout, axialToPixel(layout, cell));
+    for (let dir = 0; dir < HEX_EDGE_DELTAS.length; dir++) {
+      const delta = HEX_EDGE_DELTAS[dir]!;
+      const neighborKey = axialKey({ q: cell.q + delta.q, r: cell.r + delta.r });
+      if (cellSet.has(neighborKey)) continue;
+      // Clockwise vertex indices matching `hexVertices` and `HEX_EDGE_DELTAS`:
+      // flat: edge `dir` spans v[(dir + 4) % 6] -> v[(dir + 5) % 6]
+      // pointy: edge `dir` spans v[(dir + 5) % 6] -> v[dir]
+      const startIdx = layout.orientation === 'flat' ? (dir + 4) % 6 : (dir + 5) % 6;
+      const endIdx = (startIdx + 1) % 6;
+      const from = verts[startIdx]!;
+      const to = verts[endIdx]!;
+      nextByStart.set(ptKey(from), { from, to });
+    }
+  }
+
+  const first = nextByStart.values().next().value;
+  if (!first) return hexVertices(layout, axialToPixel(layout, anchor));
+
+  const polygon: Point[] = [];
+  const startKey = ptKey(first.from);
+  let cursor: { from: Point; to: Point } | undefined = first;
+  let guard = nextByStart.size + 1;
+  while (cursor && guard > 0) {
+    polygon.push(cursor.from);
+    const nextKey = ptKey(cursor.to);
+    if (nextKey === startKey) break;
+    cursor = nextByStart.get(nextKey);
+    guard -= 1;
+  }
+  return polygon;
+}
+
+/**
+ * Non-overlapping tile anchors covering `rect` at footprint `span` (for Fill all).
+ * - Square grids: snapped multiples of `span` covering the map rect.
+ * - Hex grids: non-overlapping hex-cluster lattice (`u = (2R+1, -R)`, `v = (R, R+1)`).
+ */
+export function footprintAnchorsInMapRect(
+  layout: HexLayout,
+  rect: MapRect,
+  span: number,
+): AxialCoord[] {
+  const n = clampSpan(span);
+  if (n === 1) return hexesInMapRect(layout, rect);
+  if (!(rect.width > 0) || !(rect.height > 0) || !(layout.size > 0)) return [];
+
+  const right = rect.x + rect.width;
+  const bottom = rect.y + rect.height;
+
+  if (layout.orientation === 'square') {
+    const tl = pixelToAxial(layout, { x: rect.x, y: rect.y });
+    const br = pixelToAxial(layout, { x: right - 1e-6, y: bottom - 1e-6 });
+    const startQ = Math.floor(tl.q / n) * n;
+    const startR = Math.floor(tl.r / n) * n;
+    const out: AxialCoord[] = [];
+    for (let r = startR; r <= br.r; r += n) {
+      for (let q = startQ; q <= br.q; q += n) {
+        const center = tileFootprintCenter(layout, { q, r }, n);
+        if (center.x < rect.x || center.x > right || center.y < rect.y || center.y > bottom) continue;
+        out.push({ q: q + 0, r: r + 0 });
+        if (out.length >= MAX_HEX_TILES) return out;
+      }
+    }
+    return out;
+  }
+
+  // Hex cluster lattice basis: u = (2R + 1, -R), v = (R, R + 1), det = 1 + 3R(R + 1).
+  const rad = n - 1;
+  const uq = 2 * rad + 1;
+  const ur = -rad;
+  const vq = rad;
+  const vr = rad + 1;
+  const det = uq * vr - ur * vq;
+  const corners: Point[] = [
+    { x: rect.x, y: rect.y },
+    { x: right, y: rect.y },
+    { x: rect.x, y: bottom },
+    { x: right, y: bottom },
+  ];
+  const ij = corners.map((p) => {
+    const c = pixelToAxial(layout, p);
+    return {
+      i: (c.q * vr - c.r * vq) / det,
+      j: (uq * c.r - ur * c.q) / det,
+    };
+  });
+  const minI = Math.floor(Math.min(...ij.map((p) => p.i))) - 2;
+  const maxI = Math.ceil(Math.max(...ij.map((p) => p.i))) + 2;
+  const minJ = Math.floor(Math.min(...ij.map((p) => p.j))) - 2;
+  const maxJ = Math.ceil(Math.max(...ij.map((p) => p.j))) + 2;
+
+  const out: AxialCoord[] = [];
+  for (let i = minI; i <= maxI; i++) {
+    for (let j = minJ; j <= maxJ; j++) {
+      const q = i * uq + j * vq;
+      const r = i * ur + j * vr;
+      const center = axialToPixel(layout, { q, r });
+      if (center.x < rect.x || center.x > right || center.y < rect.y || center.y > bottom) continue;
+      out.push({ q: q + 0, r: r + 0 });
+      if (out.length >= MAX_HEX_TILES) return out;
+    }
+  }
+  return out;
+}
+
+/** One of a tile's four resize handles: which way it pulls, on screen axes. */
+export interface ResizeCorner {
+  readonly sx: -1 | 1;
+  readonly sy: -1 | 1;
+}
+
+export const RESIZE_CORNERS: readonly ResizeCorner[] = [
+  { sx: -1, sy: -1 },
+  { sx: 1, sy: -1 },
+  { sx: 1, sy: 1 },
+  { sx: -1, sy: 1 },
+];
+
+/** Where a tile sits and how many cells it spans. */
+export interface TilePlacement {
+  readonly q: number;
+  readonly r: number;
+  readonly span: number;
+}
+
+/** World-space bounding box of a tile's footprint. */
+export function tileFootprintBounds(layout: HexLayout, anchor: AxialCoord, span: number): MapRect {
+  const outline = tileFootprintOutline(layout, anchor, span);
+  const xs = outline.map((p) => p.x);
+  const ys = outline.map((p) => p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+/**
+ * World-space position of a tile's resize handle: the block's corner on square
+ * grids, the middle of the cluster's diagonal side on hex grids.
+ */
+export function resizeHandlePoint(layout: HexLayout, tile: TilePlacement, corner: ResizeCorner): Point {
+  const span = clampSpan(tile.span);
+  const center = tileFootprintCenter(layout, tile, span);
+  if (layout.orientation === 'square') {
+    const half = (span * layout.size) / 2;
+    return { x: center.x + corner.sx * half, y: center.y + corner.sy * half };
+  }
+  const reach = layout.size * (span - 0.5);
+  const angle = layout.orientation === 'flat' ? Math.PI / 6 : Math.PI / 3;
+  return {
+    x: center.x + corner.sx * reach * Math.cos(angle),
+    y: center.y + corner.sy * reach * Math.sin(angle),
+  };
+}
+
+/**
+ * The footprint a tile takes when `corner` is dragged to `point`. Square tiles
+ * keep the opposite corner in place; hex clusters grow around their centre.
+ */
+export function resizeTileToPoint(
+  layout: HexLayout,
+  tile: TilePlacement,
+  corner: ResizeCorner,
+  point: Point,
+): TilePlacement {
+  const from = clampSpan(tile.span);
+  if (layout.orientation === 'square') {
+    const fixed = resizeHandlePoint(layout, tile, {
+      sx: corner.sx === 1 ? -1 : 1,
+      sy: corner.sy === 1 ? -1 : 1,
+    });
+    const pulled = Math.max((point.x - fixed.x) * corner.sx, (point.y - fixed.y) * corner.sy);
+    const span = clampSpan(pulled / layout.size);
+    return {
+      q: corner.sx === 1 ? tile.q : tile.q + from - span,
+      r: corner.sy === 1 ? tile.r : tile.r + from - span,
+      span,
+    };
+  }
+  const center = axialToPixel(layout, tile);
+  const distance = Math.hypot(point.x - center.x, point.y - center.y);
+  return { q: tile.q, r: tile.r, span: clampSpan(distance / layout.size + 0.5) };
+}
+
+/** Radius of the "other side" badge, relative to the grid's cell size. */
+export const TILE_BADGE_RADIUS = 0.17;
+
+/** World-space centre of a two-sided tile's badge, inside its top-right cell. */
+export function tileBadgeCenter(layout: HexLayout, anchor: AxialCoord, span: number): Point {
+  const n = clampSpan(span);
+  const { size } = layout;
+  if (layout.orientation === 'square') {
+    const cell = axialToPixel(layout, { q: anchor.q + n - 1, r: anchor.r });
+    return { x: cell.x + size * 0.26, y: cell.y - size * 0.26 };
+  }
+  const radius = n - 1;
+  if (layout.orientation === 'flat') {
+    const top = axialToPixel(layout, { q: anchor.q, r: anchor.r - radius });
+    return { x: top.x + size * 0.14, y: top.y - size * 0.3 };
+  }
+  const topRight = axialToPixel(layout, { q: anchor.q + radius, r: anchor.r - radius });
+  return { x: topRight.x + size * 0.18, y: topRight.y - size * 0.24 };
+}
+
+/** A tile's size in words: `2 × 2` on squares, `7 hexes` on hexes. */
+export function spanLabel(span: number, orientation: GridOrientation): string {
+  const n = clampSpan(span);
+  if (orientation === 'square') return `${n} × ${n}`;
+  return n === 1 ? '1 hex' : `${hexClusterCellCount(n)} hexes`;
 }

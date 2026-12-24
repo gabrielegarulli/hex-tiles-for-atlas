@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  axialKey,
   axialToPixel,
+  clampSpan,
   edgeAngle,
   edgeDirection,
   flipEdgeMaskX,
   flipEdgeMaskY,
   fogVariantIndex,
+  footprintAnchorsInMapRect,
   HEX_EDGE_DELTAS,
+  hexCircumradius,
+  hexClusterCellCount,
   hexDistance,
   hexesInMapRect,
   hexLayerZIndex,
@@ -19,9 +24,29 @@ import {
   oppositeDirection,
   pixelToAxial,
   ringNeighbors,
+  RESIZE_CORNERS,
+  resizeHandlePoint,
+  resizeTileToPoint,
   rotateEdgeMask,
+  spanLabel,
   SQUARE_EDGE_DELTAS,
+  tileBadgeCenter,
+  tileCoversCell,
+  tileFootprintBounds,
+  tileFootprintCells,
+  tileFootprintCenter,
+  tileFootprintOutline,
+  tileFootprintSpriteSize,
+  tilesOverlap,
 } from '../src/hexGeometry';
+import { placePanel } from '../src/panelPlacement';
+import {
+  buildPathLookup,
+  isSharedTileBack,
+  isTileBackFileName,
+  isTileBackFolderPath,
+  resolveTileBackPath,
+} from '../src/tileBackAssets';
 import {
   analyzePathPack,
   buildPathRecipes,
@@ -801,5 +826,563 @@ describe('HexTileStore road & river layers', () => {
     expect(fresh.getPathScaleMode('river')).toBe(1.45);
     fresh.clearPathMappings('road');
     expect(Object.keys(fresh.getPathMappings('road'))).toHaveLength(0);
+  });
+});
+
+describe('multi-cell tile footprints (geometry & snapping)', () => {
+  it('clamps spans and enumerates square N×N and hex cluster footprints accurately', () => {
+    expect(clampSpan(0)).toBe(1);
+    expect(clampSpan(-4)).toBe(1);
+    expect(clampSpan(Number.NaN)).toBe(1);
+    expect(clampSpan(4.4)).toBe(4);
+    expect(clampSpan(99)).toBe(12);
+
+    // Square N×N anchored at top-left (q, r)
+    const sq1 = tileFootprintCells({ q: 2, r: 3 }, 1, 'square');
+    expect(sq1).toEqual([{ q: 2, r: 3 }]);
+
+    const sq4 = tileFootprintCells({ q: 4, r: 8 }, 4, 'square');
+    expect(sq4).toHaveLength(16);
+    expect(new Set(sq4.map(axialKey)).size).toBe(16);
+    expect(sq4[0]).toEqual({ q: 4, r: 8 });
+    expect(sq4[sq4.length - 1]).toEqual({ q: 7, r: 11 });
+
+    // Hex clusters: span 1 = 1 hex (R0), span 2 = 7 hexes (R1), span 3 = 19 hexes (R2)
+    expect(hexClusterCellCount(1)).toBe(1);
+    expect(hexClusterCellCount(2)).toBe(7);
+    expect(hexClusterCellCount(3)).toBe(19);
+
+    for (const orientation of ['flat', 'pointy'] as const) {
+      const c1 = tileFootprintCells({ q: 1, r: -1 }, 1, orientation);
+      expect(c1).toEqual([{ q: 1, r: -1 }]);
+
+      const c2 = tileFootprintCells({ q: 1, r: -1 }, 2, orientation);
+      expect(c2).toHaveLength(7);
+      expect(c2.every((c) => hexDistance({ q: 1, r: -1 }, c, orientation) <= 1)).toBe(true);
+
+      const c3 = tileFootprintCells({ q: 0, r: 0 }, 3, orientation);
+      expect(c3).toHaveLength(19);
+      expect(new Set(c3.map(axialKey)).size).toBe(19);
+      expect(c3.every((c) => hexDistance({ q: 0, r: 0 }, c, orientation) <= 2)).toBe(true);
+    }
+  });
+
+  it('computes exact footprint centers, sprite dimensions, and outer perimeter outlines', () => {
+    const sqLayout = hexLayoutFromGrid({ type: 'square', size: 70, offsetX: 10, offsetY: 20 })!;
+    // 4×4 square at (0, 0) spans [10, 290] × [20, 300] -> center (150, 160)
+    expect(tileFootprintCenter(sqLayout, { q: 0, r: 0 }, 4)).toEqual({ x: 150, y: 160 });
+    expect(tileFootprintCenter(sqLayout, { q: 2, r: 1 }, 1)).toEqual(axialToPixel(sqLayout, { q: 2, r: 1 }));
+    expect(tileFootprintSpriteSize(sqLayout, 512, 512, 1, 4)).toEqual({ width: 280, height: 280 });
+    expect(tileFootprintSpriteSize(sqLayout, 512, 512, 1.05, 6).width).toBeCloseTo(70 * 6 * 1.05, 4);
+
+    expect(tileFootprintOutline(sqLayout, { q: 0, r: 0 }, 4)).toEqual([
+      { x: 10, y: 20 },
+      { x: 290, y: 20 },
+      { x: 290, y: 300 },
+      { x: 10, y: 300 },
+    ]);
+
+    // Hex clusters center on anchor and scale by (2*(span - 1) + 1) × extent × scale
+    for (const type of ['hex-horizontal', 'hex-vertical'] as const) {
+      const hexLayout = hexLayoutFromGrid({ type, size: 70, offsetX: 0, offsetY: 0 })!;
+      expect(tileFootprintCenter(hexLayout, { q: 2, r: -1 }, 2)).toEqual(axialToPixel(hexLayout, { q: 2, r: -1 }));
+
+      const single = hexTileSpriteSize(hexLayout, 224, 194, 1.07);
+      const r1 = tileFootprintSpriteSize(hexLayout, 224, 194, 1.07, 2);
+      const r2 = tileFootprintSpriteSize(hexLayout, 224, 194, 1.07, 3);
+      expect(r1.width).toBeCloseTo(single.width * 3, 4);
+      expect(r1.height).toBeCloseTo(single.height * 3, 4);
+      expect(r2.width).toBeCloseTo(single.width * 5, 4);
+
+      const expectedEdgeLen = hexCircumradius(hexLayout.size);
+      for (const [span, expectedVerts] of [[1, 6], [2, 18], [3, 30]] as const) {
+        const outline = tileFootprintOutline(hexLayout, { q: 0, r: 0 }, span);
+        expect(outline).toHaveLength(expectedVerts);
+        for (let i = 0; i < outline.length; i++) {
+          const a = outline[i]!;
+          const b = outline[(i + 1) % outline.length]!;
+          expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeCloseTo(expectedEdgeLen, 3);
+        }
+      }
+    }
+  });
+
+  it('generates non-overlapping map fills', () => {
+    // 5×5 Twilight Sword map of 4×4 cards on a 20×20 square map -> 25 non-overlapping anchors
+    const sqLayout = hexLayoutFromGrid({ type: 'square', size: 70, offsetX: 0, offsetY: 0 })!;
+    const sqAnchors = footprintAnchorsInMapRect(sqLayout, { x: 0, y: 0, width: 20 * 70, height: 20 * 70 }, 4);
+    expect(sqAnchors).toHaveLength(25);
+    for (let i = 0; i < sqAnchors.length; i++) {
+      for (let j = i + 1; j < sqAnchors.length; j++) {
+        expect(
+          tilesOverlap({ ...sqAnchors[i]!, span: 4 }, { ...sqAnchors[j]!, span: 4 }, 'square'),
+        ).toBe(false);
+      }
+    }
+
+    // Hex cluster lattice fill produces non-overlapping 7-hex clusters
+    const hexLayout = hexLayoutFromGrid({ type: 'hex-horizontal', size: 70, offsetX: 0, offsetY: 0 })!;
+    const hexAnchors = footprintAnchorsInMapRect(hexLayout, { x: 0, y: 0, width: 1000, height: 1000 }, 2);
+    expect(hexAnchors.length).toBeGreaterThan(4);
+    for (let i = 0; i < hexAnchors.length; i++) {
+      for (let j = i + 1; j < hexAnchors.length; j++) {
+        expect(
+          tilesOverlap({ ...hexAnchors[i]!, span: 2 }, { ...hexAnchors[j]!, span: 2 }, 'flat'),
+        ).toBe(false);
+      }
+    }
+
+    // Direct cell coverage checks
+    expect(tileCoversCell({ q: 4, r: 4, span: 4 }, { q: 7, r: 7 }, 'square')).toBe(true);
+    expect(tileCoversCell({ q: 4, r: 4, span: 4 }, { q: 8, r: 7 }, 'square')).toBe(false);
+    expect(tileCoversCell({ q: 0, r: 0, span: 2 }, { q: 1, r: -1 }, 'flat')).toBe(true);
+    expect(tileCoversCell({ q: 0, r: 0, span: 2 }, { q: 2, r: 0 }, 'flat')).toBe(false);
+  });
+});
+
+describe('HexTileStore multi-cell footprints & overlap replacement', () => {
+  it('hit-tests any covered cell, replaces overlapped tiles atomically, erases from any cell, and undoes/redoes cleanly', () => {
+    const store = new HexTileStore(null, vi.fn());
+    const scope = sceneLevelKey('scenes/twilight-sword.atlasmap');
+
+    // Place a few 1×1 tiles first
+    store.setTiles(
+      scope,
+      [
+        { q: 1, r: 1, imagePath: 'tiles/small-a.png', scale: 1 },
+        { q: 3, r: 3, imagePath: 'tiles/small-b.png', scale: 1 },
+        { q: 4, r: 0, imagePath: 'tiles/adjacent.png', scale: 1 },
+      ],
+      'square',
+    );
+    expect(store.getTiles(scope)).toHaveLength(3);
+
+    // Paint a 4×4 card at (0, 0): removes overlapped (1,1) and (3,3), keeps adjacent (4,0)
+    store.setTiles(
+      scope,
+      [{ q: 0, r: 0, imagePath: 'cards/A1.png', scale: 1, span: 4 }],
+      'square',
+    );
+    expect(store.getTiles(scope)).toHaveLength(2);
+    expect(store.getTileRecord(scope)['1,1']).toBeUndefined();
+    expect(store.getTileRecord(scope)['3,3']).toBeUndefined();
+    expect(store.getTileRecord(scope)['4,0']?.imagePath).toBe('tiles/adjacent.png');
+    expect(store.getTileRecord(scope)['0,0']?.span).toBe(4);
+
+    // Hit-test from every interior cell of the 4×4 card
+    expect(store.findTileAtCell(scope, { q: 0, r: 0 }, 'square')?.id).toBe('0,0');
+    expect(store.findTileAtCell(scope, { q: 2, r: 3 }, 'square')?.id).toBe('0,0');
+    expect(store.findTileAtCell(scope, { q: 3, r: 3 }, 'square')?.id).toBe('0,0');
+    expect(store.findTileAtCell(scope, { q: 4, r: 0 }, 'square')?.id).toBe('4,0');
+    expect(store.findTileAtCell(scope, { q: 4, r: 1 }, 'square')).toBeNull();
+
+    // Undo restores both overwritten 1×1 tiles in one atomic step
+    expect(store.undo(scope)).toBe(true);
+    expect(store.getTiles(scope)).toHaveLength(3);
+    expect(store.getTileRecord(scope)['1,1']?.imagePath).toBe('tiles/small-a.png');
+    expect(store.getTileRecord(scope)['3,3']?.imagePath).toBe('tiles/small-b.png');
+
+    // Redo puts the 4×4 card back
+    expect(store.redo(scope)).toBe(true);
+    expect(store.getTileRecord(scope)['0,0']?.span).toBe(4);
+
+    // Erasing from an interior cell (2, 2) removes the 4×4 card
+    store.removeTiles(scope, [{ q: 2, r: 2 }], 'square');
+    expect(store.getTileRecord(scope)['0,0']).toBeUndefined();
+    expect(store.getTiles(scope)).toHaveLength(1);
+
+    // Undo restores the 4×4 card with its span intact
+    expect(store.undo(scope)).toBe(true);
+    expect(store.getTileRecord(scope)['0,0']?.span).toBe(4);
+
+    // Painting a 1×1 tile inside the 4×4 card replaces the 4×4 card
+    store.setTiles(scope, [{ q: 2, r: 1, imagePath: 'tiles/override.png', scale: 1 }], 'square');
+    expect(store.getTileRecord(scope)['0,0']).toBeUndefined();
+    expect(store.getTileRecord(scope)['2,1']?.imagePath).toBe('tiles/override.png');
+    expect(store.getTileRecord(scope)['2,1']?.span).toBeUndefined();
+  });
+
+  it('replaces overlapping hex clusters and hits interior hexes on hex grids', () => {
+    const store = new HexTileStore(null, vi.fn());
+    const scope = sceneLevelKey('scenes/hex-clusters.atlasmap');
+
+    store.setTiles(scope, [{ q: 0, r: 0, imagePath: 'clusters/forest.png', scale: 1, span: 2 }], 'flat');
+    expect(store.findTileAtCell(scope, { q: 1, r: -1 }, 'flat')?.id).toBe('0,0');
+    expect(store.findTileAtCell(scope, { q: 2, r: 0 }, 'flat')).toBeNull();
+
+    // Non-overlapping 7-hex flower at (3, -1) coexists with (0, 0)
+    store.setTiles(scope, [{ q: 3, r: -1, imagePath: 'clusters/hills.png', scale: 1, span: 2 }], 'flat');
+    expect(store.getTiles(scope)).toHaveLength(2);
+
+    // Overlapping 7-hex flower at (2, 0) (dist 2 from both (0,0) and (3,-1)) replaces both
+    store.setTiles(scope, [{ q: 2, r: 0, imagePath: 'clusters/peaks.png', scale: 1, span: 2 }], 'flat');
+    expect(store.getTiles(scope)).toHaveLength(1);
+    expect(store.getTileRecord(scope)['2,0']?.span).toBe(2);
+  });
+});
+
+describe('double-sided tile flip & back-image resolution', () => {
+  it('persists and sanitizes span, faceDown, backImagePath, and the GM peek preference', () => {
+    const store = new HexTileStore(
+      {
+        version: 1,
+        scenes: {
+          'cards.atlasmap': {
+            '0,0': {
+              id: '0,0',
+              q: 0,
+              r: 0,
+              imagePath: 'cards/A1.png',
+              scale: 1,
+              span: 4,
+              faceDown: true,
+              backImagePath: 'cards/custom-back.webp',
+            },
+            '4,0': {
+              id: '4,0',
+              q: 4,
+              r: 0,
+              imagePath: 'cards/B1.png',
+              scale: 1,
+              span: 1, // omitted on clean single-cell tile
+              faceDown: false, // omitted when face-up
+              backImagePath: '   ', // blank omitted
+            },
+            '8,0': {
+              id: '8,0',
+              q: 8,
+              r: 0,
+              imagePath: 'cards/C1.png',
+              scale: 1,
+              span: 99, // clamped to 12
+            },
+          },
+        },
+        preferences: {
+          gmFlipPeek: false,
+        },
+      },
+      vi.fn(),
+    );
+
+    const prefs = store.getPreferences();
+    expect(prefs.gmFlipPeek).toBe(false);
+
+    const rec = store.getTileRecord('cards.atlasmap');
+    expect(rec['0,0']).toEqual({
+      id: '0,0',
+      q: 0,
+      r: 0,
+      imagePath: 'cards/A1.png',
+      scale: 1,
+      span: 4,
+      faceDown: true,
+      backImagePath: 'cards/custom-back.webp',
+    });
+    expect(rec['4,0']).toEqual({
+      id: '4,0',
+      q: 4,
+      r: 0,
+      imagePath: 'cards/B1.png',
+      scale: 1,
+    });
+    expect(rec['8,0']?.span).toBe(12);
+  });
+
+  it('toggles, sets face-down/up from any covered cell, bulk flips, and supports undo/redo', () => {
+    const store = new HexTileStore(null, vi.fn());
+    const scope = sceneLevelKey('scenes/world-cards.atlasmap');
+
+    store.setTiles(
+      scope,
+      [
+        { q: 0, r: 0, imagePath: 'cards/A1.png', scale: 1, span: 4, faceDown: true },
+        { q: 4, r: 0, imagePath: 'cards/A2.png', scale: 1, span: 4, faceDown: true },
+      ],
+      'square',
+    );
+    expect(store.getTileRecord(scope)['0,0']?.faceDown).toBe(true);
+    expect(store.getTileRecord(scope)['4,0']?.faceDown).toBe(true);
+
+    // Flip card A1 by clicking interior cell (2, 3)
+    store.flipTiles(scope, [{ q: 2, r: 3 }], 'square');
+    expect(store.getTileRecord(scope)['0,0']?.faceDown).toBeUndefined();
+    expect(store.getTileRecord(scope)['4,0']?.faceDown).toBe(true);
+
+    // Undo flips A1 back face-down
+    expect(store.undo(scope)).toBe(true);
+    expect(store.getTileRecord(scope)['0,0']?.faceDown).toBe(true);
+    expect(store.redo(scope)).toBe(true);
+    expect(store.getTileRecord(scope)['0,0']?.faceDown).toBeUndefined();
+
+    // Drag stroke flipping both face-up in a single undoable step
+    const beforeDrag = store.snapshot(scope);
+    store.setTilesFaceDownLive(scope, [{ q: 1, r: 1 }], false, 'square');
+    store.setTilesFaceDownLive(scope, [{ q: 6, r: 2 }], false, 'square');
+    store.commitStroke(scope, beforeDrag);
+    expect(store.getTiles(scope).every((t) => !t.faceDown)).toBe(true);
+
+    // Bulk flip all face-down, then all face-up, with undo
+    store.flipAllTiles(scope, true);
+    expect(store.getTiles(scope).every((t) => t.faceDown === true)).toBe(true);
+    store.flipAllTiles(scope, false);
+    expect(store.getTiles(scope).every((t) => !t.faceDown)).toBe(true);
+    expect(store.undo(scope)).toBe(true);
+    expect(store.getTiles(scope).every((t) => t.faceDown === true)).toBe(true);
+
+    // Bulk apply explicit back image and reset back to auto, with undo/redo
+    store.setAllBackImage(scope, 'cards/shared-back.png');
+    expect(store.getTiles(scope).every((t) => t.backImagePath === 'cards/shared-back.png')).toBe(true);
+    store.setAllBackImage(scope, null);
+    expect(store.getTiles(scope).every((t) => t.backImagePath === undefined)).toBe(true);
+    expect(store.undo(scope)).toBe(true);
+    expect(store.getTiles(scope).every((t) => t.backImagePath === 'cards/shared-back.png')).toBe(true);
+  });
+
+  it('resolves paired back images in priority order and identifies back filenames/folders', () => {
+    expect(isTileBackFileName('A1_back')).toBe(true);
+    expect(isTileBackFileName('A1_BACK')).toBe(true);
+    expect(isTileBackFileName('A1')).toBe(false);
+    expect(isTileBackFolderPath('atlas-vtt/cards/backs')).toBe(true);
+    expect(isTileBackFolderPath('backs')).toBe(true);
+    expect(isTileBackFolderPath('atlas-vtt/cards')).toBe(false);
+
+    const vault = buildPathLookup([
+      'cards/A1.png',
+      'cards/backs/A1.webp',
+      'cards/A1_back.png',
+      'cards/backs/default.jpg',
+      'cards/A2.png',
+      'cards/A2_back.png',
+      'cards/A3.png',
+      'cards/custom/override.avif',
+      'solo/B1.png',
+    ]);
+
+    // 0. Explicit override wins when present
+    expect(resolveTileBackPath('cards/A1.png', vault, 'cards/custom/override.avif')).toBe('cards/custom/override.avif');
+    // Missing explicit override falls back cleanly to convention
+    expect(resolveTileBackPath('cards/A1.png', vault, 'cards/missing.png')).toBe('cards/backs/A1.webp');
+
+    // 1. <folder>/backs/<name>.<ext> beats <folder>/<name>_back.<ext> (across extensions)
+    expect(resolveTileBackPath('cards/A1.png', vault)).toBe('cards/backs/A1.webp');
+
+    // 2. <folder>/<name>_back.<ext> beats <folder>/backs/default.<ext>
+    expect(resolveTileBackPath('cards/A2.png', vault)).toBe('cards/A2_back.png');
+
+    // 3. <folder>/backs/default.<ext> used when no per-tile back exists
+    expect(resolveTileBackPath('cards/A3.png', vault)).toBe('cards/backs/default.jpg');
+
+    // 4. Null when folder has no backs at all (triggers built-in fallback card back)
+    expect(resolveTileBackPath('solo/B1.png', vault)).toBeNull();
+
+    // Works with ReadonlySet and root-level files too
+    const rootSet = new Set(['A1.png', 'backs/A1.png']);
+    expect(resolveTileBackPath('A1.png', rootSet)).toBe('backs/A1.png');
+  });
+});
+
+describe('resizing a tile by its corners', () => {
+  const square = hexLayoutFromGrid({ type: 'square', size: 70, offsetX: 12, offsetY: -8 })!;
+  const hexes = (['hex-horizontal', 'hex-vertical'] as const).map(
+    (type) => hexLayoutFromGrid({ type, size: 70, offsetX: 5, offsetY: 9 })!,
+  );
+
+  it('keeps the opposite corner of a square tile where it is', () => {
+    const tile = { q: 4, r: 4, span: 2 };
+    for (const corner of RESIZE_CORNERS) {
+      const opposite = { sx: corner.sx === 1 ? -1 : 1, sy: corner.sy === 1 ? -1 : 1 } as const;
+      const fixed = resizeHandlePoint(square, tile, opposite);
+      const point = { x: fixed.x + corner.sx * 70 * 3.2, y: fixed.y + corner.sy * 70 * 2.1 };
+      const next = resizeTileToPoint(square, tile, corner, point);
+      expect(next.span).toBe(3);
+      const after = resizeHandlePoint(square, next, opposite);
+      expect(after.x).toBeCloseTo(fixed.x, 6);
+      expect(after.y).toBeCloseTo(fixed.y, 6);
+    }
+  });
+
+  it('never goes under one cell or over the largest size', () => {
+    const tile = { q: 4, r: 4, span: 2 };
+    expect(resizeTileToPoint(square, tile, { sx: 1, sy: 1 }, { x: -900, y: -900 })).toEqual({ q: 4, r: 4, span: 1 });
+    expect(resizeTileToPoint(square, tile, { sx: -1, sy: -1 }, { x: 9000, y: 9000 })).toEqual({ q: 5, r: 5, span: 1 });
+    expect(resizeTileToPoint(square, tile, { sx: 1, sy: 1 }, { x: 9000, y: 9000 }).span).toBe(12);
+  });
+
+  it('grows a hex tile around its centre, and leaves it alone when a handle is only pressed', () => {
+    for (const layout of hexes) {
+      for (const span of [1, 2, 3]) {
+        const tile = { q: 2, r: -1, span };
+        for (const corner of RESIZE_CORNERS) {
+          expect(resizeTileToPoint(layout, tile, corner, resizeHandlePoint(layout, tile, corner))).toEqual(tile);
+        }
+      }
+      const center = axialToPixel(layout, { q: 2, r: -1 });
+      const pulled = resizeTileToPoint(layout, { q: 2, r: -1, span: 1 }, { sx: 1, sy: 1 }, {
+        x: center.x + 105,
+        y: center.y,
+      });
+      expect(pulled).toEqual({ q: 2, r: -1, span: 2 });
+    }
+    expect(resizeTileToPoint(square, { q: 0, r: 0, span: 3 }, { sx: 1, sy: -1 },
+      resizeHandlePoint(square, { q: 0, r: 0, span: 3 }, { sx: 1, sy: -1 }))).toEqual({ q: 0, r: 0, span: 3 });
+  });
+
+  it('puts handles, badge and bounds on the tile itself', () => {
+    for (const layout of [square, ...hexes]) {
+      for (const span of [1, 2, 3]) {
+        const tile = { q: 3, r: 2, span };
+        const box = tileFootprintBounds(layout, tile, span);
+        for (const corner of RESIZE_CORNERS) {
+          const p = resizeHandlePoint(layout, tile, corner);
+          expect(p.x).toBeGreaterThanOrEqual(box.x - 0.001);
+          expect(p.x).toBeLessThanOrEqual(box.x + box.width + 0.001);
+          expect(p.y).toBeGreaterThanOrEqual(box.y - 0.001);
+          expect(p.y).toBeLessThanOrEqual(box.y + box.height + 0.001);
+        }
+        const badge = tileBadgeCenter(layout, tile, span);
+        expect(tileCoversCell(tile, pixelToAxial(layout, badge), layout.orientation)).toBe(true);
+      }
+    }
+  });
+
+  it('names a size in the words of its grid', () => {
+    expect(spanLabel(2, 'square')).toBe('2 × 2');
+    expect(spanLabel(1, 'flat')).toBe('1 hex');
+    expect(spanLabel(3, 'pointy')).toBe('19 hexes');
+  });
+});
+
+describe('placing the panel beside a tile', () => {
+  const view = { width: 1000, height: 800 };
+  const panel = { width: 400, height: 100 };
+
+  it('goes under the tile, else over it, else beside it', () => {
+    expect(placePanel({ left: 450, top: 300, width: 100, height: 100 }, panel, view)).toEqual({ left: 300, top: 420 });
+    expect(placePanel({ left: 450, top: 680, width: 100, height: 100 }, panel, view)).toEqual({ left: 300, top: 540 });
+    expect(placePanel({ left: 100, top: 20, width: 300, height: 760 }, panel, view)).toEqual({ left: 420, top: 350 });
+  });
+
+  it('stays clear of the toolbar and inside the view', () => {
+    const toolbar = { left: 200, top: 420, width: 600, height: 60 };
+    const spot = placePanel({ left: 450, top: 300, width: 100, height: 100 }, panel, view, [toolbar]);
+    expect(spot).toEqual({ left: 300, top: 160 });
+    const cramped = placePanel({ left: -50, top: -50, width: 1100, height: 900 }, panel, view);
+    expect(cramped).toEqual({ left: 300, top: 688 });
+  });
+});
+
+describe('changing one tile', () => {
+  const scope = sceneLevelKey('scenes/select.atlasmap');
+  const paint = (q: number, r: number, imagePath = 'tiles/a.png') => ({ q, r, imagePath, scale: 1 });
+
+  it('gives back tiles a drag only passed over, and undoes the drag in one step', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [paint(0, 0), paint(1, 0, 'tiles/b.png'), paint(2, 0, 'tiles/c.png')], 'square');
+    const before = store.getTileRecord(scope);
+    const base = store.snapshot(scope);
+
+    store.transformTileLive(scope, base, { q: 0, r: 0 }, { q: 1, r: 0, span: 1 }, 'square');
+    expect(Object.keys(store.getTileRecord(scope)).sort()).toEqual(['1,0', '2,0']);
+    store.transformTileLive(scope, base, { q: 0, r: 0 }, { q: 2, r: 0, span: 1 }, 'square');
+    store.commitStroke(scope, base);
+
+    const after = store.getTileRecord(scope);
+    expect(Object.keys(after).sort()).toEqual(['1,0', '2,0']);
+    expect(after['1,0']?.imagePath).toBe('tiles/b.png');
+    expect(after['2,0']).toMatchObject({ id: '2,0', q: 2, r: 0, imagePath: 'tiles/a.png' });
+    store.undo(scope);
+    expect(store.getTileRecord(scope)).toEqual(before);
+  });
+
+  it('keeps everything about a tile but its place when it is resized', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [
+      { ...paint(4, 4), faceDown: true, backImagePath: 'tiles/back.png' },
+      paint(5, 5, 'tiles/b.png'),
+    ], 'square');
+    const base = store.snapshot(scope);
+    store.transformTileLive(scope, base, { q: 4, r: 4 }, { q: 3, r: 3, span: 3 }, 'square');
+    store.commitStroke(scope, base);
+    expect(store.getTiles(scope)).toEqual([{
+      id: '3,3', q: 3, r: 3, span: 3, scale: 1, imagePath: 'tiles/a.png', faceDown: true, backImagePath: 'tiles/back.png',
+    }]);
+    // Back to one cell leaves no span behind.
+    store.transformTileLive(scope, store.snapshot(scope), { q: 3, r: 3 }, { q: 3, r: 3, span: 1 }, 'square');
+    expect(store.getTileRecord(scope)['3,3']).not.toHaveProperty('span');
+    expect(store.transformTileLive(scope, base, { q: 9, r: 9 }, { q: 0, r: 0, span: 1 }, 'square')).toBe(false);
+  });
+
+  it('carries the fog along with a moved tile', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [paint(0, 0), paint(3, 0)], 'square');
+    store.setFogEnabled(scope, true);
+    store.revealHexes(scope, [{ q: 0, r: 0 }]);
+    const base = store.snapshot(scope);
+    store.transformTileLive(scope, base, { q: 0, r: 0 }, { q: 1, r: 1, span: 1 }, 'square');
+    expect(store.getRevealedSet(scope)).toEqual({ '1,1': true });
+    // A covered tile dropped where a revealed one was stays covered.
+    const next = store.snapshot(scope);
+    store.transformTileLive(scope, next, { q: 3, r: 0 }, { q: 1, r: 1, span: 1 }, 'square');
+    expect(store.getRevealedSet(scope)).toEqual({});
+  });
+
+  it('changes a side or the art size, and clears a back', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [paint(0, 0)], 'square');
+    store.updateTile(scope, { q: 0, r: 0 }, { backImagePath: 'tiles/back.png' });
+    store.updateTile(scope, { q: 0, r: 0 }, { imagePath: 'tiles/b.png' });
+    expect(store.getTileRecord(scope)['0,0']).toMatchObject({ imagePath: 'tiles/b.png', backImagePath: 'tiles/back.png' });
+    store.updateTile(scope, { q: 0, r: 0 }, { backImagePath: null });
+    expect(store.getTileRecord(scope)['0,0']).not.toHaveProperty('backImagePath');
+    store.undo(scope);
+    expect(store.getTileRecord(scope)['0,0']?.backImagePath).toBe('tiles/back.png');
+
+    const base = store.snapshot(scope);
+    for (const scale of [1.1, 1.2, 1.3]) store.updateTileLive(scope, { q: 0, r: 0 }, { scale });
+    store.commitStroke(scope, base);
+    expect(store.getTileRecord(scope)['0,0']?.scale).toBe(1.3);
+    store.undo(scope);
+    expect(store.getTileRecord(scope)['0,0']?.scale).toBe(1);
+  });
+
+  it('puts one back on every tile with the same front', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [paint(0, 0), paint(1, 0), paint(2, 0, 'tiles/b.png')], 'square');
+    store.setAllBackImage(scope, 'tiles/back.png', 'tiles/a.png');
+    const tiles = store.getTileRecord(scope);
+    expect(tiles['0,0']?.backImagePath).toBe('tiles/back.png');
+    expect(tiles['1,0']?.backImagePath).toBe('tiles/back.png');
+    expect(tiles['2,0']?.backImagePath).toBeUndefined();
+  });
+
+  it('fogs a single tile, turning the fog on for it alone', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [paint(0, 0), paint(1, 0), paint(2, 0)], 'square');
+    store.toggleTileFog(scope, { q: 1, r: 0 });
+    expect(store.isFogEnabled(scope)).toBe(true);
+    expect(store.getRevealedSet(scope)).toEqual({ '0,0': true, '2,0': true });
+    store.toggleTileFog(scope, { q: 1, r: 0 });
+    expect(store.getRevealedSet(scope)['1,0']).toBe(true);
+    store.undo(scope);
+    store.undo(scope);
+    expect(store.isFogEnabled(scope)).toBe(false);
+  });
+
+  it('fills only the cells no tile covers', () => {
+    const store = new HexTileStore(null, vi.fn());
+    store.setTiles(scope, [{ ...paint(0, 0, 'tiles/big.png'), span: 2 }], 'square');
+    const cells = [0, 1, 2].flatMap((q) => [0, 1, 2].map((r) => ({ q, r })));
+    expect(store.fillEmptyCells(scope, cells, { imagePath: 'tiles/a.png', scale: 1 }, 'square')).toBe(5);
+    expect(store.getTileRecord(scope)['0,0']).toMatchObject({ imagePath: 'tiles/big.png', span: 2 });
+    expect(store.fillEmptyCells(scope, cells, { imagePath: 'tiles/a.png', scale: 1 }, 'square')).toBe(0);
+    store.undo(scope);
+    expect(store.getTiles(scope)).toHaveLength(1);
+  });
+
+  it('tells a shared default back from one made for a tile', () => {
+    expect(isSharedTileBack('tiles/backs/default.png')).toBe(true);
+    expect(isSharedTileBack('tiles/backs/forest.png')).toBe(false);
+    expect(isSharedTileBack('tiles/default.png')).toBe(false);
   });
 });

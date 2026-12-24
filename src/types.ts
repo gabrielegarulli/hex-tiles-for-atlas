@@ -36,6 +36,16 @@ export interface HexTile {
   readonly imagePath: string;
   /** Multiplier on the hex cell's full bounding extent. */
   readonly scale: number;
+  /**
+   * Multi-cell footprint span (integer >= 1; omitted or `1` = single cell).
+   * - Square grids: `N×N` cells anchored at top-left `(q, r)`.
+   * - Hex grids: cluster centered at `(q, r)` with hex radius `span - 1`.
+   */
+  readonly span?: number | undefined;
+  /** When true, the tile displays its paired back face instead of its front face. */
+  readonly faceDown?: boolean | undefined;
+  /** Optional explicit vault-relative path to a custom back image for this tile. */
+  readonly backImagePath?: string | undefined;
 }
 
 export interface HexTileInput {
@@ -43,6 +53,9 @@ export interface HexTileInput {
   readonly r: number;
   readonly imagePath: string;
   readonly scale?: number | undefined;
+  readonly span?: number | undefined;
+  readonly faceDown?: boolean | undefined;
+  readonly backImagePath?: string | undefined;
 }
 
 export type PathKind = 'road' | 'river';
@@ -106,13 +119,15 @@ export interface HexPathCell {
   readonly variant: number;
 }
 
-export type HexTileMode = 'paint' | 'road' | 'river' | 'erase' | 'reveal';
+export type HexTileMode = 'select' | 'paint' | 'road' | 'river' | 'erase' | 'reveal';
 
 export interface ToolPreferences {
   mode: HexTileMode;
   folder: string;
   imagePath: string | null;
   scale: number;
+  /** Size of newly painted tiles: follows the last tile stretched while painting. */
+  span: number;
 }
 
 export interface ToolbarPosition {
@@ -161,5 +176,7 @@ export interface PluginPersistedData {
     barVisible?: boolean | undefined;
     gmFogTranslucent?: boolean | undefined;
     revealRing?: boolean | undefined;
+    /** Show face-down card backs semi-translucently over front art in GM view. */
+    gmFlipPeek?: boolean | undefined;
   };
 }
