@@ -12,16 +12,19 @@ It is still young. Please [report what you find](../../issues).
 
 ## What it does
 
-- **Paint** a tile on a hex, or drag to paint a run of them. Paint over a tile
-  to swap it.
+- **Paint** a tile on a hex or square, or drag to paint a run of them. Paint
+  over a tile to swap it.
+- **Select** a tile to change it right on the map: drag its middle to move it,
+  or pull a corner to stretch it over more cells.
+- **Give a tile two sides**: choose an image for its back, then turn it over.
 - **Draw roads and rivers** in separate overlay layers over your terrain tiles
   (rivers below roads so roads cross rivers cleanly). Drag hex to hex to
   auto-connect straights, bends and junctions, click a placed hex to cycle
   alternate styles (such as dead-ends, deltas or lakes), and **Alt** or
   right-click to erase just that layer.
 - **Erase** tiles (and any roads or rivers on them), or hold **Alt** while painting.
-- **Scale** the tiles to fit your art, per hex or for every tile at once.
-- **Fog of war and reveal**: cover the map in fog and uncover it hex by hex.
+- **Scale** the art to fit your grid, for one tile or for every tile at once.
+- **Fog of war and reveal**: cover the map, or just one tile, in fog and uncover it tile by tile.
   **Alt** hides a hex again. The clouds are your own images, or plain
   built-in ones.
 - **Undo and redo**, and a toolbar you can drag anywhere on the map.
@@ -66,10 +69,42 @@ bottom right of the map. If it doesn't, click the hexagon in the ribbon or run
 **Toggle Hex Tiles bar** from the command palette. **Reset Hex Tiles toolbar
 position** brings a toolbar you dragged off screen back.
 
-1. Open the **tile palette**, choose a **tile folder** and click a tile.
-2. Click or drag on the map to paint.
-3. Use the **tile scale** control if your art is larger or smaller than the
-   grid's hexes.
+### Painting
+
+1. Click **Paint**, choose a **folder** and click a tile.
+2. Click or drag on the map to paint. Right-click erases.
+3. A tile you paint on its own gets **corner handles** straight away. Pull one
+   to make the tile bigger. Tiles you paint next take the same size.
+
+### Changing a tile
+
+Click **Select**, then click a tile. Drag its middle to move it, or a corner to
+resize it. Tiles under its new place are replaced. The panel beside it has:
+
+- **Front** and **Back**: click either to choose its image. When you choose a
+  back you can put it on every other tile with the same front.
+- **Turn over**: shows the other side.
+- **Art size**: the size of the image on its cells. You can use the same size on
+  every tile, and on new ones.
+- **Fog**: the cloud is filled in while the tile is under fog. If the map's fog
+  is off, only this tile is covered.
+- **Erase**.
+
+A tile with a back has a **round badge** showing its other side. With **Select**
+in use, click the badge to turn the tile over. A tile turned over with no back
+image looks like an empty slot to you, and like a plain card back to players.
+
+Backs can also be found by name: for `forest.png` the plugin looks for
+`backs/forest.png`, then `forest_back.png`, then `backs/default.png`, in the
+same folder.
+
+### The whole map
+
+The **…** button fills the empty cells, turns every tile over, opens the road
+and river images, hides the toolbar, or clears the map. **Undo** takes any of the
+map changes back.
+
+**X** turns the tools on and off, and **Escape** steps back out of what is open.
 
 ## Fog images
 
@@ -100,8 +135,7 @@ roads and rivers.
    adjacent hexes. Each hex matches its connected edges automatically, and
    clicking an existing road or river hex cycles alternate variants for those
    edges.
-3. Open the toolbar's **Road & river overlays** button (the layers icon beside
-   Road and River) to pick a folder, inspect or override which image is linked
+3. Open **… → Road and river images** on the toolbar to pick a folder, inspect or override which image is linked
    to each canonical path shape (12 hex shapes with 60° rotate and flip
    controls, or 5 square shapes with 90° rotate and flip controls), and set the
    overlay scale (**Match tile**, **Auto-fit**, or custom). You can also set the

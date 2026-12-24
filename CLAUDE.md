@@ -83,8 +83,12 @@ a test vault").
 | `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, PIXI viewport and scene |
 | `src/hexGeometry.ts` | Grid maths: pixel ↔ cell (flat/pointy hex & square), neighbours, draw order |
 | `src/hexTileLayer.ts` | Draws tiles and fog on the map |
-| `src/hexTileController.ts` | Turns pointer input into paint, erase and reveal |
+| `src/hexTileController.ts` | Turns pointer input into select, move, resize, paint, erase and reveal |
 | `src/hexTileToolbar.ts` | The toolbar and its popovers |
+| `src/tileOverlay.ts` | The selected tile's outline, handles and panel |
+| `src/panelPlacement.ts` | Where that panel goes, clear of the toolbar |
+| `src/imagePicker.ts` | Folder, search and image grid, shared by the palette and the panel |
+| `src/tileBackAssets.ts` | Finds a tile's back image, and draws the built-in backs and badges |
 | `src/tileStore.ts` | Saved tiles, fog, undo/redo and preferences, per scene and level |
 | `src/fogAssets.ts` | Lists the fog folder's images, and draws the built-in clouds |
 | `src/pathMatcher.ts` | Predefined hex (12) & square (5) path shapes, edge-mask analysis, and D6/D4 junction solver |

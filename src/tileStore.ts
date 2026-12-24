@@ -1,11 +1,16 @@
 import {
   axialKey,
   clampScale,
+  clampSpan,
   DEFAULT_HEX_TILE_SCALE,
+  DEFAULT_TILE_SPAN,
   edgeDeltas,
   edgeDirection,
   MAX_HEX_TILES,
   oppositeDirection,
+  tileCoversCell,
+  tileFootprintCells,
+  tilesOverlap,
 } from './hexGeometry';
 import { isPathShapeId, pathShapesForOrientation, rotationStepsForShapeId } from './pathMatcher';
 import type {
@@ -96,7 +101,17 @@ function snapshotsEqual(a: ScopeSnapshot, b: ScopeSnapshot): boolean {
   for (const k of aTileKeys) {
     const at = a.tiles[k];
     const bt = b.tiles[k];
-    if (!at || !bt || at.imagePath !== bt.imagePath || at.scale !== bt.scale) return false;
+    if (
+      !at
+      || !bt
+      || at.imagePath !== bt.imagePath
+      || at.scale !== bt.scale
+      || (at.span ?? DEFAULT_TILE_SPAN) !== (bt.span ?? DEFAULT_TILE_SPAN)
+      || (at.faceDown === true) !== (bt.faceDown === true)
+      || (at.backImagePath ?? '') !== (bt.backImagePath ?? '')
+    ) {
+      return false;
+    }
   }
 
   if (!pathsEqual(a.roads, b.roads)) return false;
@@ -185,6 +200,7 @@ function sanitizePersisted(raw: unknown): PluginPersistedData {
       barVisible: true,
       gmFogTranslucent: false,
       revealRing: false,
+      gmFlipPeek: true,
     },
   };
   if (!raw || typeof raw !== 'object') return base;
@@ -205,6 +221,7 @@ function sanitizePersisted(raw: unknown): PluginPersistedData {
     if (typeof prefs.barVisible === 'boolean') base.preferences.barVisible = prefs.barVisible;
     if (typeof prefs.gmFogTranslucent === 'boolean') base.preferences.gmFogTranslucent = prefs.gmFogTranslucent;
     if (typeof prefs.revealRing === 'boolean') base.preferences.revealRing = prefs.revealRing;
+    if (typeof prefs.gmFlipPeek === 'boolean') base.preferences.gmFlipPeek = prefs.gmFlipPeek;
     if (prefs.position && typeof prefs.position === 'object') {
       const pos = prefs.position as Record<string, unknown>;
       if (typeof pos.x === 'number' && Number.isFinite(pos.x) && typeof pos.y === 'number' && Number.isFinite(pos.y)) {
@@ -224,12 +241,21 @@ function sanitizePersisted(raw: unknown): PluginPersistedData {
         if (typeof t.r !== 'number' || !Number.isInteger(t.r)) continue;
         if (typeof t.imagePath !== 'string' || t.imagePath.trim() === '') continue;
         const key = axialKey({ q: t.q, r: t.r });
+        const span = typeof t.span === 'number' ? clampSpan(t.span) : DEFAULT_TILE_SPAN;
+        const faceDown = t.faceDown === true;
+        const backImagePath =
+          typeof t.backImagePath === 'string' && t.backImagePath.trim() !== ''
+            ? t.backImagePath.trim()
+            : undefined;
         clean[key] = {
           id: key,
           q: t.q,
           r: t.r,
           imagePath: t.imagePath,
           scale: typeof t.scale === 'number' ? clampScale(t.scale) : DEFAULT_HEX_TILE_SCALE,
+          ...(span > 1 ? { span } : {}),
+          ...(faceDown ? { faceDown: true } : {}),
+          ...(backImagePath ? { backImagePath } : {}),
         };
       }
       if (Object.keys(clean).length > 0) base.scenes[scopeKey] = clean;
@@ -296,6 +322,7 @@ export class HexTileStore {
     barVisible?: boolean | undefined;
     gmFogTranslucent?: boolean | undefined;
     revealRing?: boolean | undefined;
+    gmFlipPeek?: boolean | undefined;
   }> {
     return this.data.preferences;
   }
@@ -315,6 +342,7 @@ export class HexTileStore {
     barVisible: boolean;
     gmFogTranslucent: boolean;
     revealRing: boolean;
+    gmFlipPeek: boolean;
   }>): void {
     if (changes.folder !== undefined) this.data.preferences.folder = changes.folder;
     if (changes.scale !== undefined) this.data.preferences.scale = clampScale(changes.scale);
@@ -330,6 +358,7 @@ export class HexTileStore {
     if (changes.barVisible !== undefined) this.data.preferences.barVisible = changes.barVisible;
     if (changes.gmFogTranslucent !== undefined) this.data.preferences.gmFogTranslucent = changes.gmFogTranslucent;
     if (changes.revealRing !== undefined) this.data.preferences.revealRing = changes.revealRing;
+    if (changes.gmFlipPeek !== undefined) this.data.preferences.gmFlipPeek = changes.gmFlipPeek;
     this.notifyAndSave();
   }
 
@@ -396,6 +425,26 @@ export class HexTileStore {
 
   getTileRecord(scopeKey: string): Readonly<Record<string, HexTile>> {
     return this.data.scenes[scopeKey] ?? {};
+  }
+
+  /**
+   * Finds the tile covering `cell` in `scopeKey`, whether `cell` is the tile's
+   * anchor or any interior cell inside a multi-cell tile's footprint.
+   */
+  findTileAtCell(
+    scopeKey: string,
+    cell: AxialCoord,
+    orientation: GridOrientation = 'flat',
+  ): HexTile | null {
+    const rec = this.data.scenes[scopeKey];
+    if (!rec) return null;
+    const direct = rec[axialKey(cell)];
+    if (direct) return direct;
+    for (const tile of Object.values(rec)) {
+      if ((tile.span ?? DEFAULT_TILE_SPAN) <= 1) continue;
+      if (tileCoversCell(tile, cell, orientation)) return tile;
+    }
+    return null;
   }
 
   getPaths(scopeKey: string, kind: PathKind): readonly HexPathCell[] {
@@ -493,8 +542,16 @@ export class HexTileStore {
     return this.future.some((e) => e.scopeKey === scopeKey);
   }
 
-  /** Applies tile changes immediately without recording an undo step yet (used mid-drag). */
-  setTilesLive(scopeKey: string, entries: readonly HexTileInput[]): boolean {
+  /**
+   * Applies tile changes immediately without recording an undo step yet (used mid-drag).
+   * Any existing tile whose footprint overlaps a new entry is cleanly removed so no
+   * orphaned tiles remain underneath multi-cell placements.
+   */
+  setTilesLive(
+    scopeKey: string,
+    entries: readonly HexTileInput[],
+    orientation: GridOrientation = 'flat',
+  ): boolean {
     if (entries.length === 0) return false;
     const next = cloneTiles(this.data.scenes[scopeKey] ?? {});
     let count = Object.keys(next).length;
@@ -502,17 +559,165 @@ export class HexTileStore {
     for (const entry of entries) {
       const key = axialKey(entry);
       const scale = clampScale(entry.scale ?? this.data.preferences.scale);
+      const span = clampSpan(entry.span ?? DEFAULT_TILE_SPAN);
+      const faceDown = entry.faceDown === true;
+      const backImagePath =
+        typeof entry.backImagePath === 'string' && entry.backImagePath.trim() !== ''
+          ? entry.backImagePath.trim()
+          : undefined;
       const prev = next[key];
-      if (prev && prev.imagePath === entry.imagePath && prev.scale === scale) continue;
-      if (!prev && count >= MAX_HEX_TILES) continue;
+
+      const overlappingKeys: string[] = [];
+      for (const [otherKey, otherTile] of Object.entries(next)) {
+        if (otherKey === key) continue;
+        if (tilesOverlap({ q: entry.q, r: entry.r, span }, otherTile, orientation)) {
+          overlappingKeys.push(otherKey);
+        }
+      }
+
+      const unchangedSameSlot =
+        prev !== undefined
+        && overlappingKeys.length === 0
+        && prev.imagePath === entry.imagePath
+        && prev.scale === scale
+        && (prev.span ?? DEFAULT_TILE_SPAN) === span
+        && (prev.faceDown === true) === faceDown
+        && (prev.backImagePath ?? '') === (backImagePath ?? '');
+      if (unchangedSameSlot) continue;
+
+      if (!prev && overlappingKeys.length === 0 && count >= MAX_HEX_TILES) continue;
+
+      for (const otherKey of overlappingKeys) {
+        delete next[otherKey];
+        count -= 1;
+      }
       if (!prev) count += 1;
-      next[key] = { id: key, q: entry.q, r: entry.r, imagePath: entry.imagePath, scale };
+      next[key] = {
+        id: key,
+        q: entry.q,
+        r: entry.r,
+        imagePath: entry.imagePath,
+        scale,
+        ...(span > 1 ? { span } : {}),
+        ...(faceDown ? { faceDown: true } : {}),
+        ...(backImagePath ? { backImagePath } : {}),
+      };
       changed = true;
     }
     if (!changed) return false;
     this.applyTiles(scopeKey, next);
     for (const listener of this.listeners) listener();
     return true;
+  }
+
+  /** Sets `faceDown` on tiles covering `coords` immediately (used mid-drag). */
+  setTilesFaceDownLive(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    faceDown: boolean,
+    orientation: GridOrientation = 'flat',
+  ): boolean {
+    if (coords.length === 0) return false;
+    const current = this.data.scenes[scopeKey];
+    if (!current) return false;
+    const next = cloneTiles(current);
+    let changed = false;
+    const seen = new Set<string>();
+    for (const coord of coords) {
+      const hit = this.findTileInRecord(next, coord, orientation);
+      if (!hit || seen.has(hit.id)) continue;
+      seen.add(hit.id);
+      if ((hit.faceDown === true) === faceDown) continue;
+      if (faceDown) {
+        next[hit.id] = { ...hit, faceDown: true };
+      } else {
+        const { faceDown: _removed, ...rest } = hit;
+        void _removed;
+        next[hit.id] = rest;
+      }
+      changed = true;
+    }
+    if (!changed) return false;
+    this.applyTiles(scopeKey, next);
+    for (const listener of this.listeners) listener();
+    return true;
+  }
+
+  /** Sets `faceDown` on tiles covering `coords` as one undo step. */
+  setTilesFaceDown(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    faceDown: boolean,
+    orientation: GridOrientation = 'flat',
+  ): void {
+    const before = this.snapshot(scopeKey);
+    if (!this.setTilesFaceDownLive(scopeKey, coords, faceDown, orientation)) return;
+    this.commit(scopeKey, before, this.snapshot(scopeKey));
+  }
+
+  /** Toggles `faceDown` on each unique tile covering `coords` immediately (used mid-drag). */
+  flipTilesLive(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): boolean {
+    if (coords.length === 0) return false;
+    const current = this.data.scenes[scopeKey];
+    if (!current) return false;
+    const next = cloneTiles(current);
+    let changed = false;
+    const seen = new Set<string>();
+    for (const coord of coords) {
+      const hit = this.findTileInRecord(next, coord, orientation);
+      if (!hit || seen.has(hit.id)) continue;
+      seen.add(hit.id);
+      if (hit.faceDown === true) {
+        const { faceDown: _removed, ...rest } = hit;
+        void _removed;
+        next[hit.id] = rest;
+      } else {
+        next[hit.id] = { ...hit, faceDown: true };
+      }
+      changed = true;
+    }
+    if (!changed) return false;
+    this.applyTiles(scopeKey, next);
+    for (const listener of this.listeners) listener();
+    return true;
+  }
+
+  /** Toggles `faceDown` on each unique tile covering `coords` as one undo step. */
+  flipTiles(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    orientation: GridOrientation = 'flat',
+  ): void {
+    const before = this.snapshot(scopeKey);
+    if (!this.flipTilesLive(scopeKey, coords, orientation)) return;
+    this.commit(scopeKey, before, this.snapshot(scopeKey));
+  }
+
+  /** Flips every placed tile in `scopeKey` face-down or face-up in a single undo step. */
+  flipAllTiles(scopeKey: string, faceDown: boolean): void {
+    const before = this.snapshot(scopeKey);
+    const keys = Object.keys(before.tiles);
+    if (keys.length === 0) return;
+    const nextTiles = cloneTiles(before.tiles);
+    let changed = false;
+    for (const key of keys) {
+      const tile = nextTiles[key]!;
+      if ((tile.faceDown === true) === faceDown) continue;
+      if (faceDown) {
+        nextTiles[key] = { ...tile, faceDown: true };
+      } else {
+        const { faceDown: _removed, ...rest } = tile;
+        void _removed;
+        nextTiles[key] = rest;
+      }
+      changed = true;
+    }
+    if (!changed) return;
+    this.commit(scopeKey, before, { ...before, tiles: nextTiles });
   }
 
   /** Connects two adjacent cells on the road or river layer immediately (used mid-drag). */
@@ -634,9 +839,9 @@ export class HexTileStore {
     const next = cloneTiles(this.data.scenes[scopeKey] ?? {});
     let changed = false;
     for (const coord of coords) {
-      const key = axialKey(coord);
-      if (key in next) {
-        delete next[key];
+      const hit = this.findTileInRecord(next, coord, orientation);
+      if (hit) {
+        delete next[hit.id];
         changed = true;
       }
     }
@@ -665,9 +870,13 @@ export class HexTileStore {
     };
   }
 
-  setTiles(scopeKey: string, entries: readonly HexTileInput[]): void {
+  setTiles(
+    scopeKey: string,
+    entries: readonly HexTileInput[],
+    orientation: GridOrientation = 'flat',
+  ): void {
     const before = this.snapshot(scopeKey);
-    if (!this.setTilesLive(scopeKey, entries)) return;
+    if (!this.setTilesLive(scopeKey, entries, orientation)) return;
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
@@ -693,6 +902,145 @@ export class HexTileStore {
     this.commit(scopeKey, before, { tiles: {}, roads: {}, rivers: {}, fog: before.fog });
   }
 
+  /**
+   * Moves or resizes one tile as it stood in `base`, the snapshot taken when the drag began.
+   * Working from `base` each time means tiles the drag only passed over come back. Tiles
+   * still under the new footprint are removed, and the tile keeps its fogged or revealed
+   * state. Finish the drag with `commitStroke(scopeKey, base)`.
+   */
+  transformTileLive(
+    scopeKey: string,
+    base: ScopeSnapshot,
+    from: AxialCoord,
+    to: { readonly q: number; readonly r: number; readonly span: number },
+    orientation: GridOrientation = 'flat',
+  ): boolean {
+    const fromKey = axialKey(from);
+    const tile = base.tiles[fromKey];
+    if (!tile) return false;
+    const span = clampSpan(to.span);
+    const toKey = axialKey(to);
+    const next: Record<string, HexTile> = {};
+    for (const [key, other] of Object.entries(base.tiles)) {
+      if (key === fromKey || tilesOverlap({ q: to.q, r: to.r, span }, other, orientation)) continue;
+      next[key] = other;
+    }
+    const { span: _span, ...rest } = tile;
+    void _span;
+    next[toKey] = { ...rest, id: toKey, q: to.q, r: to.r, ...(span > 1 ? { span } : {}) };
+    this.applyTiles(scopeKey, next);
+
+    // Fog is stored by anchor cell, so it has to follow the tile.
+    const fog = cloneFog(base.fog);
+    if (fog) {
+      const revealed = fog.revealed[fromKey] === true;
+      if (toKey !== fromKey) delete fog.revealed[fromKey];
+      if (revealed) fog.revealed[toKey] = true;
+      else delete fog.revealed[toKey];
+      this.data.fog[scopeKey] = fog;
+    }
+    for (const listener of this.listeners) listener();
+    return true;
+  }
+
+  /** Changes a tile's art or art size immediately (used while a slider is dragged). */
+  updateTileLive(
+    scopeKey: string,
+    anchor: AxialCoord,
+    changes: {
+      readonly imagePath?: string;
+      /** `null` or blank goes back to the automatically matched back. */
+      readonly backImagePath?: string | null;
+      readonly scale?: number;
+    },
+  ): boolean {
+    const key = axialKey(anchor);
+    const tile = this.data.scenes[scopeKey]?.[key];
+    if (!tile) return false;
+    const { backImagePath: currentBack, ...rest } = tile;
+    const back = changes.backImagePath === undefined ? currentBack : (changes.backImagePath?.trim() ?? '');
+    const imagePath = changes.imagePath?.trim() ?? '';
+    const updated: HexTile = {
+      ...rest,
+      ...(imagePath ? { imagePath } : {}),
+      ...(changes.scale !== undefined ? { scale: clampScale(changes.scale) } : {}),
+      ...(back ? { backImagePath: back } : {}),
+    };
+    if (
+      updated.imagePath === tile.imagePath
+      && updated.scale === tile.scale
+      && (updated.backImagePath ?? '') === (currentBack ?? '')
+    ) {
+      return false;
+    }
+    this.applyTiles(scopeKey, { ...this.data.scenes[scopeKey], [key]: updated });
+    for (const listener of this.listeners) listener();
+    return true;
+  }
+
+  /** Changes a tile's art or art size as one undo step. */
+  updateTile(
+    scopeKey: string,
+    anchor: AxialCoord,
+    changes: Parameters<HexTileStore['updateTileLive']>[2],
+  ): void {
+    const before = this.snapshot(scopeKey);
+    if (!this.updateTileLive(scopeKey, anchor, changes)) return;
+    this.commit(scopeKey, before, this.snapshot(scopeKey));
+  }
+
+  /**
+   * Fogs or reveals one tile as one undo step. When the map's fog is off it is
+   * turned on with every other tile revealed, so only this tile gets covered.
+   */
+  toggleTileFog(scopeKey: string, anchor: AxialCoord): void {
+    const before = this.snapshot(scopeKey);
+    const key = axialKey(anchor);
+    if (!before.tiles[key]) return;
+    let revealed: Record<string, true>;
+    if (before.fog?.enabled) {
+      revealed = { ...before.fog.revealed };
+      if (revealed[key]) delete revealed[key];
+      else revealed[key] = true;
+    } else {
+      revealed = {};
+      for (const other of Object.keys(before.tiles)) {
+        if (other !== key) revealed[other] = true;
+      }
+    }
+    this.commit(scopeKey, before, { ...before, fog: { enabled: true, revealed } });
+  }
+
+  /** Puts a single-cell tile on each of `coords` that no tile covers yet. Returns how many. */
+  fillEmptyCells(
+    scopeKey: string,
+    coords: readonly AxialCoord[],
+    art: { readonly imagePath: string; readonly scale: number },
+    orientation: GridOrientation = 'flat',
+  ): number {
+    const before = this.snapshot(scopeKey);
+    const covered = new Set<string>();
+    for (const tile of Object.values(before.tiles)) {
+      for (const cell of tileFootprintCells(tile, tile.span ?? DEFAULT_TILE_SPAN, orientation)) {
+        covered.add(axialKey(cell));
+      }
+    }
+    const next = { ...before.tiles };
+    let room = MAX_HEX_TILES - Object.keys(next).length;
+    let added = 0;
+    for (const { q, r } of coords) {
+      const key = axialKey({ q, r });
+      if (room <= 0) break;
+      if (covered.has(key)) continue;
+      covered.add(key);
+      next[key] = { id: key, q, r, imagePath: art.imagePath, scale: clampScale(art.scale) };
+      room -= 1;
+      added += 1;
+    }
+    if (added > 0) this.commit(scopeKey, before, { ...before, tiles: next });
+    return added;
+  }
+
   setAllScale(scopeKey: string, scale: number): void {
     const clamped = clampScale(scale);
     const before = this.snapshot(scopeKey);
@@ -706,6 +1054,34 @@ export class HexTileStore {
         nextTiles[key] = { ...tile, scale: clamped };
         changed = true;
       }
+    }
+    if (!changed) return;
+    this.commit(scopeKey, before, { ...before, tiles: nextTiles });
+  }
+
+  /**
+   * Sets (or clears back to auto-match when `null`) the explicit `backImagePath` on every
+   * placed tile, or only on the tiles whose front is `frontPath`.
+   */
+  setAllBackImage(scopeKey: string, backImagePath: string | null, frontPath?: string): void {
+    const clean = backImagePath && backImagePath.trim() !== '' ? backImagePath.trim() : undefined;
+    const before = this.snapshot(scopeKey);
+    const keys = Object.keys(before.tiles);
+    if (keys.length === 0) return;
+    const nextTiles = cloneTiles(before.tiles);
+    let changed = false;
+    for (const key of keys) {
+      const tile = nextTiles[key]!;
+      if (frontPath !== undefined && tile.imagePath !== frontPath) continue;
+      if (tile.backImagePath === clean) continue;
+      if (clean !== undefined) {
+        nextTiles[key] = { ...tile, backImagePath: clean };
+      } else {
+        const { backImagePath: _removed, ...rest } = tile;
+        void _removed;
+        nextTiles[key] = rest;
+      }
+      changed = true;
     }
     if (!changed) return;
     this.commit(scopeKey, before, { ...before, tiles: nextTiles });
@@ -773,6 +1149,20 @@ export class HexTileStore {
       this.saveTimer = null;
     }
     void this.persist(this.data);
+  }
+
+  private findTileInRecord(
+    rec: Readonly<Record<string, HexTile>>,
+    cell: AxialCoord,
+    orientation: GridOrientation,
+  ): HexTile | null {
+    const direct = rec[axialKey(cell)];
+    if (direct) return direct;
+    for (const tile of Object.values(rec)) {
+      if ((tile.span ?? DEFAULT_TILE_SPAN) <= 1) continue;
+      if (tileCoversCell(tile, cell, orientation)) return tile;
+    }
+    return null;
   }
 
   private pathScopes(kind: PathKind): ScenesPathRecord {
