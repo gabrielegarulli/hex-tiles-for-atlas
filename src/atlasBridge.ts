@@ -149,6 +149,26 @@ export function discoverAtlasViews(app: App): AtlasViewHandle[] {
   return handles;
 }
 
+/** How the map is panned and zoomed: canvas pixels = world × `scale` + (`x`, `y`). */
+export interface MapView {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+/** Reads the map's current pan and zoom, or `null` while the viewport can't tell. */
+export function readMapView(viewport: PixiViewport): MapView | null {
+  try {
+    const origin = viewport.toWorld(0, 0);
+    const far = viewport.toWorld(1000, 0);
+    const scale = 1000 / (far.x - origin.x);
+    if (!Number.isFinite(scale) || scale <= 0) return null;
+    return { x: -origin.x * scale, y: -origin.y * scale, scale };
+  } catch {
+    return null;
+  }
+}
+
 const pixiKitCache = new WeakMap<PixiViewport, PixiKit>();
 
 /**

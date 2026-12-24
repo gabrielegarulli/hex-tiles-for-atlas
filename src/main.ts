@@ -5,6 +5,8 @@ import { HexTileLayer } from './hexTileLayer';
 import { HexTileToolbar } from './hexTileToolbar';
 import { resolvePathFolder } from './pathAssets';
 import { HexTilesSettingTab } from './settingsTab';
+import { TILE_IMAGE_RE } from './tileBackAssets';
+import { TileOverlay } from './tileOverlay';
 import { DEFAULT_RIVER_FOLDER, DEFAULT_ROAD_FOLDER, HexTileStore, sceneLevelKey } from './tileStore';
 import type { PathKind } from './types';
 
@@ -12,6 +14,7 @@ interface MountedView {
   readonly handle: AtlasViewHandle;
   readonly layer: HexTileLayer;
   readonly toolbar: HexTileToolbar;
+  readonly overlay: TileOverlay;
   readonly controller: HexTileController;
 }
 
@@ -82,6 +85,13 @@ export default class AtlasHexTilesPlugin extends Plugin {
 
       checkPathKind('road', prefs.roadFolder, DEFAULT_ROAD_FOLDER);
       checkPathKind('river', prefs.riverFolder, DEFAULT_RIVER_FOLDER);
+
+      if (TILE_IMAGE_RE.test(path) || (oldPath !== undefined && TILE_IMAGE_RE.test(oldPath))) {
+        for (const view of this.mounted.values()) {
+          view.layer.reloadTileAssets(path, oldPath);
+          view.overlay.refresh();
+        }
+      }
     };
     this.registerEvent(this.app.vault.on('create', (file) => onAssetFileChange(file.path)));
     this.registerEvent(this.app.vault.on('modify', (file) => onAssetFileChange(file.path)));
@@ -142,14 +152,16 @@ export default class AtlasHexTilesPlugin extends Plugin {
         onPathBankUpdate: (listener) => layer.onPathBankUpdate(listener),
       },
     );
-    const controller = new HexTileController(handle, this.store, layer, toolbar);
-    this.mounted.set(handle.leaf, { handle, layer, toolbar, controller });
+    const overlay = new TileOverlay(this.app, handle, this.store, layer, toolbar);
+    const controller = new HexTileController(handle, this.store, layer, toolbar, overlay);
+    this.mounted.set(handle.leaf, { handle, layer, toolbar, overlay, controller });
   }
 
   private unmountLeaf(leaf: WorkspaceLeaf): void {
     const entry = this.mounted.get(leaf);
     if (!entry) return;
     entry.controller.destroy();
+    entry.overlay.destroy();
     entry.toolbar.destroy();
     entry.layer.destroy();
     this.mounted.delete(leaf);
@@ -184,6 +196,11 @@ export default class AtlasHexTilesPlugin extends Plugin {
     if (e.key === 'Escape') {
       if (entry.toolbar.hasOpenPopover()) {
         entry.toolbar.closePopover();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (entry.overlay.handleEscape()) {
         e.preventDefault();
         e.stopPropagation();
         return;

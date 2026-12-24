@@ -1,37 +1,18 @@
-import { setIcon, TFile, type App } from 'obsidian';
+import { setIcon, type App } from 'obsidian';
 import type { AtlasViewHandle } from './atlasBridge';
-import { clampScale, HEX_TILE_SCALE_RANGE, hexesInMapRect, SCALE_PRESETS } from './hexGeometry';
+import { clampSpan, DEFAULT_TILE_SPAN, footprintAnchorsInMapRect, spanLabel } from './hexGeometry';
+import type { ControllerStateSource } from './hexTileController';
 import type { PathBankSummary } from './hexTileLayer';
+import { collectVaultFolders, imageName, renderImagePicker, type VaultImages } from './imagePicker';
 import { renderPathMappingPanel } from './pathMappingPanel';
+import type { OverlayToolbar } from './tileOverlay';
 import { sceneLevelKey, type HexTileStore } from './tileStore';
-import type { GridOrientation, PathKind, ToolbarPosition, ToolPreferences } from './types';
+import type { HexTileMode, PathKind, ToolbarPosition, ToolPreferences } from './types';
 
-const IMAGE_FILE_RE = /\.(png|webp|jpe?g|avif)$/i;
 const EDGE_MARGIN = 12;
 const DRAG_THRESHOLD_PX = 4;
-
-interface VaultImageEntry {
-  readonly path: string;
-  readonly name: string;
-  readonly url: string;
-}
-
-function collectVaultFolders(app: App): { folders: string[]; byFolder: Map<string, VaultImageEntry[]> } {
-  const byFolder = new Map<string, VaultImageEntry[]>();
-  for (const file of app.vault.getFiles()) {
-    if (!(file instanceof TFile) || !IMAGE_FILE_RE.test(file.path)) continue;
-    const folder = file.parent?.path ?? '';
-    let list = byFolder.get(folder);
-    if (!list) {
-      list = [];
-      byFolder.set(folder, list);
-    }
-    list.push({ path: file.path, name: file.basename, url: app.vault.getResourcePath(file) });
-  }
-  for (const list of byFolder.values()) list.sort((a, b) => a.name.localeCompare(b.name));
-  const folders = Array.from(byFolder.keys()).sort((a, b) => a.localeCompare(b));
-  return { folders, byFolder };
-}
+/** How long a message such as "Map cleared" stays above the bar. */
+const NOTE_MS = 6000;
 
 export interface PathLayerBridge {
   readonly preloadPaths: (kind: PathKind) => void;
@@ -39,25 +20,55 @@ export interface PathLayerBridge {
   readonly onPathBankUpdate: (listener: () => void) => () => void;
 }
 
-type PopoverKind = 'palette' | 'paths' | 'scale' | 'fog' | 'confirm-fill' | 'confirm-clear' | null;
+/** Popovers opened from the "Whole map" button. They close on the next click elsewhere. */
+type MenuKind = 'menu' | 'paths' | null;
+/** What sits above the bar: a menu, or the options of the tool in use. */
+type PopoverKind = MenuKind | 'palette' | 'fog';
+
+interface ToolButton {
+  readonly mode: HexTileMode;
+  readonly icon: string;
+  readonly label: string;
+  readonly text?: string;
+  readonly hint: string;
+}
+
+const TOOLS: readonly ToolButton[] = [
+  { mode: 'select', icon: 'mouse-pointer-2', label: 'Select', text: 'Select', hint: 'Move, resize, turn over or change a tile' },
+  { mode: 'paint', icon: 'paintbrush', label: 'Paint', text: 'Paint', hint: 'Click or drag · Alt / right-click erases' },
+  { mode: 'road', icon: 'route', label: 'Draw roads', hint: 'Click a road to change its style · Alt / right-click erases' },
+  { mode: 'river', icon: 'waves', label: 'Draw rivers', hint: 'Click a river to change its style · Alt / right-click erases' },
+  { mode: 'erase', icon: 'eraser', label: 'Erase', hint: 'Removes tiles, roads and rivers' },
+  { mode: 'reveal', icon: 'cloud', label: 'Fog of war', hint: 'Cover the map and reveal it tile by tile' },
+];
 
 /**
- * Always-open, draggable Atlas-styled Hex Tiles toolbar with custom hover tooltips & popovers.
+ * Always-open, draggable Atlas-styled Hex Tiles toolbar: the tools, undo and redo, and the
+ * actions on the whole map. What belongs to one tile is in `TileOverlay`.
  */
-export class HexTileToolbar {
+export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
   private readonly host: HTMLElement;
   private readonly root: HTMLDivElement;
   private readonly barEl: HTMLDivElement;
+  private readonly stackEl: HTMLDivElement;
   private readonly popoverEl: HTMLDivElement;
+  private readonly hintEl: HTMLDivElement;
   private readonly tooltipEl: HTMLDivElement;
   private readonly resizeObserver: ResizeObserver;
   private active = false;
-  private openPopover: PopoverKind = null;
+  private openMenu: MenuKind = null;
+  /** What the palette shows now, so it isn't rebuilt (and scrolled back up) on every stroke. */
+  private paletteContent = '';
   private pathPopoverTab: PathKind = 'road';
   private searchQuery = '';
+  private images: VaultImages = { folders: [], byFolder: new Map() };
   private prefs: ToolPreferences;
   private position: ToolbarPosition | null;
   private lastAtlasTool: string | null;
+  private tileSelected = false;
+  private note = '';
+  private noteTimer: number | null = null;
+  private readonly stateListeners = new Set<() => void>();
   private readonly unsubs: Array<() => void> = [];
 
   private dragState: {
@@ -69,11 +80,7 @@ export class HexTileToolbar {
   } | null = null;
 
   private readonly onDocPointerDown = (e: PointerEvent): void => {
-    if (!this.openPopover) return;
-    if (e.composedPath().includes(this.root)) return;
-    this.openPopover = null;
-    this.renderPopover();
-    this.renderBar(this.handle.readState().layout?.orientation ?? null);
+    if (!e.composedPath().includes(this.root)) this.closePopover();
   };
 
   private readonly onWinPointerMove = (e: PointerEvent): void => this.handleDragMove(e);
@@ -87,28 +94,23 @@ export class HexTileToolbar {
     private readonly pathBridge?: PathLayerBridge,
   ) {
     const saved = store.getPreferences();
-    this.prefs = { mode: 'paint', folder: saved.folder, imagePath: null, scale: saved.scale };
+    this.prefs = {
+      mode: 'select',
+      folder: saved.folder,
+      imagePath: null,
+      scale: saved.scale,
+      span: DEFAULT_TILE_SPAN,
+    };
     this.position = saved.position ? { ...saved.position } : null;
     this.lastAtlasTool = handle.readState().activeTool;
 
-    this.root = createDiv();
-    this.root.className = 'aht-root';
-
-    this.popoverEl = createDiv();
-    this.popoverEl.className = 'aht-popover';
-    this.root.appendChild(this.popoverEl);
-
-    this.tooltipEl = createDiv();
-    this.tooltipEl.className = 'aht-tooltip';
-    this.tooltipEl.setAttribute('role', 'tooltip');
-    this.root.appendChild(this.tooltipEl);
-
-    this.barEl = createDiv();
-    this.barEl.className = 'aht-bar';
-    this.root.appendChild(this.barEl);
-
     this.host = handle.containerEl.querySelector<HTMLElement>('.view-content') ?? handle.containerEl;
-    this.host.appendChild(this.root);
+    this.root = this.host.createDiv({ cls: 'aht-root' });
+    this.stackEl = this.root.createDiv({ cls: 'aht-stack' });
+    this.popoverEl = this.stackEl.createDiv({ cls: 'aht-popover' });
+    this.hintEl = this.stackEl.createDiv({ cls: 'aht-hint', attr: { 'aria-live': 'polite' } });
+    this.tooltipEl = this.root.createDiv({ cls: 'aht-tooltip', attr: { role: 'tooltip' } });
+    this.barEl = this.root.createDiv({ cls: 'aht-bar', attr: { role: 'toolbar', 'aria-label': 'Hex Tiles' } });
 
     this.resizeObserver = new ResizeObserver(() => {
       this.syncMetricsFromAtlas();
@@ -135,12 +137,11 @@ export class HexTileToolbar {
     if (pathBridge) {
       this.unsubs.push(
         pathBridge.onPathBankUpdate(() => {
-          if (this.openPopover === 'paths') this.renderPopover();
+          if (this.openMenu === 'paths') this.renderPopover();
         }),
       );
     }
 
-    this.ensureDefaultSelection();
     this.refresh();
     window.requestAnimationFrame(() => {
       this.syncMetricsFromAtlas();
@@ -153,14 +154,15 @@ export class HexTileToolbar {
   }
 
   hasOpenPopover(): boolean {
-    return this.openPopover !== null;
+    return this.openMenu !== null;
   }
 
+  /** Closes the "Whole map" menu. A tool's own options stay as long as the tool is in use. */
   closePopover(): void {
-    if (!this.openPopover) return;
-    this.openPopover = null;
-    this.renderPopover();
-    this.renderBar(this.handle.readState().layout?.orientation ?? null);
+    this.setNote('');
+    if (!this.openMenu) return;
+    this.openMenu = null;
+    this.refresh();
   }
 
   getPrefs(): Readonly<ToolPreferences> {
@@ -170,13 +172,55 @@ export class HexTileToolbar {
   setActive(next: boolean): void {
     if (this.active === next) return;
     this.active = next;
-    this.handle.canvas.style.cursor = next ? 'crosshair' : '';
+    this.openMenu = null;
+    this.handle.canvas.style.cursor = next ? this.modeCursor() : '';
     this.onActiveChanged(next);
+    this.notifyState();
     this.refresh();
   }
 
+  setCursor(cursor: string): void {
+    if (this.active) this.handle.canvas.style.cursor = cursor;
+  }
+
+  setBrushSpan(span: number): void {
+    this.prefs.span = clampSpan(span);
+    this.renderHint();
+  }
+
+  setArtScale(scale: number): void {
+    this.store.setPreferences({ scale });
+  }
+
+  setTileSelected(selected: boolean): void {
+    if (this.tileSelected === selected) return;
+    this.tileSelected = selected;
+    this.renderHint();
+  }
+
+  onStateChange(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  getScreenRects(): readonly DOMRect[] {
+    return [this.barEl, this.popoverEl, this.hintEl]
+      .map((el) => el.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+  }
+
+  private notifyState(): void {
+    for (const listener of this.stateListeners) listener();
+  }
+
+  private modeCursor(): string {
+    return this.prefs.mode === 'select' ? 'default' : 'crosshair';
+  }
+
   private showTooltip(target: HTMLElement, label: string, hint?: string): void {
-    if (this.dragState || this.openPopover) return;
+    if (this.dragState || this.openMenu) return;
+    // The line above the bar already explains the tool in use.
+    if (target.getAttribute('aria-pressed') === 'true') return;
     this.tooltipEl.replaceChildren();
     const titleEl = createSpan();
     titleEl.className = 'aht-tooltip__label';
@@ -276,15 +320,17 @@ export class HexTileToolbar {
   }
 
   private positionPopover(): void {
-    if (!this.openPopover) return;
     const hostRect = this.host.getBoundingClientRect();
     const barRect = this.barEl.getBoundingClientRect();
     const spaceAbove = barRect.top - hostRect.top;
-    this.root.classList.toggle('is-popover-below', spaceAbove < 320);
+    const spaceBelow = hostRect.bottom - barRect.bottom;
+    this.root.toggleClass('is-popover-below', spaceAbove < 340 && spaceBelow > spaceAbove);
   }
 
-  private ensureDefaultSelection(): void {
-    const { folders, byFolder } = collectVaultFolders(this.app);
+  /** Reads the tile images again, and keeps a folder and tile chosen that exist. */
+  private syncImages(): void {
+    this.images = collectVaultFolders(this.app, true);
+    const { folders, byFolder } = this.images;
     if (!byFolder.has(this.prefs.folder) && folders.length > 0) {
       const isSquare = this.handle.readState().layout?.orientation === 'square';
       this.prefs.folder = (isSquare
@@ -358,6 +404,7 @@ export class HexTileToolbar {
   private refresh(): void {
     const snap = this.handle.readState();
     const savedPrefs = this.store.getPreferences();
+    this.prefs.scale = savedPrefs.scale;
     if (savedPrefs.position === null) {
       this.position = null;
     } else if (savedPrefs.position && !this.dragState) {
@@ -366,44 +413,41 @@ export class HexTileToolbar {
 
     const barVisible = savedPrefs.barVisible !== false;
     const visible = barVisible && !snap.isPlayerView && snap.isGMView && !snap.isMapLoading;
-    this.root.style.display = visible ? '' : 'none';
+    this.root.toggleClass('is-hidden', !visible);
     if (!visible) {
-      this.openPopover = null;
+      this.openMenu = null;
       this.hideTooltip();
       if (this.active) this.setActive(false);
       return;
     }
 
-    const scopeKey = this.currentScopeKey();
     if (this.active && !snap.layout) {
       this.setActive(false);
       return;
     }
-    if (this.active && this.prefs.mode === 'reveal' && (!scopeKey || !this.store.isFogEnabled(scopeKey))) {
-      this.prefs.mode = 'paint';
-      this.setActive(false);
-      return;
-    }
 
-    this.ensureDefaultSelection();
+    this.syncImages();
     this.syncMetricsFromAtlas();
-    this.renderBar(snap.layout?.orientation ?? null);
+    this.renderBar();
+    if (this.openMenu === 'paths') this.pathBridge?.preloadPaths(this.pathPopoverTab);
+    if (!this.isTypingInPopover()) this.renderPopover();
+    this.renderHint();
+    this.applyPosition();
+  }
+
+  private isTypingInPopover(): boolean {
     const activeEl = this.root.ownerDocument.activeElement;
     // By tag name: `instanceof HTMLInputElement` fails for an input in a popout
     // window, and Obsidian's cross-window `instanceOf` is deprecated.
     const inputType = activeEl?.tagName === 'INPUT' ? (activeEl.getAttribute('type') ?? 'text') : null;
-    const typingInPopover = (inputType === 'number' || inputType === 'search' || inputType === 'text')
-      && this.popoverEl.contains(activeEl);
-    if (this.openPopover === 'paths') {
-      this.pathBridge?.preloadPaths(this.pathPopoverTab);
-    }
-    if (!typingInPopover) this.renderPopover();
-    this.applyPosition();
+    return (inputType === 'number' || inputType === 'text') && this.popoverEl.contains(activeEl);
   }
 
-  private toggleMode(mode: ToolPreferences['mode']): void {
-    const same = this.active && this.prefs.mode === mode;
-    if (same) {
+  private pickTool(mode: HexTileMode): void {
+    this.hideTooltip();
+    this.setNote('');
+    this.openMenu = null;
+    if (this.active && this.prefs.mode === mode) {
       this.setActive(false);
       return;
     }
@@ -412,244 +456,134 @@ export class HexTileToolbar {
       this.pathPopoverTab = mode;
       this.pathBridge?.preloadPaths(mode);
     }
-    if (this.active) this.refresh();
-    else this.setActive(true);
+    if (!this.active) {
+      this.setActive(true);
+      return;
+    }
+    this.setCursor(this.modeCursor());
+    this.notifyState();
+    this.refresh();
   }
 
-  private renderBar(orientation: GridOrientation | null): void {
-    const hasGrid = orientation !== null;
-    const isSquare = orientation === 'square';
-    const cellPlural = isSquare ? 'squares' : 'hexes';
+  private renderBar(): void {
+    const hasGrid = this.handle.readState().layout !== null;
     const scopeKey = this.currentScopeKey();
-    const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
-    const roads = scopeKey ? this.store.getPaths(scopeKey, 'road') : [];
-    const rivers = scopeKey ? this.store.getPaths(scopeKey, 'river') : [];
-    const totalPlaced = tiles.length + roads.length + rivers.length;
-    const fogOn = scopeKey ? this.store.isFogEnabled(scopeKey) : false;
-    const revealing = this.active && this.prefs.mode === 'reveal';
-    const pathMode: PathKind | null = this.prefs.mode === 'road' || this.prefs.mode === 'river' ? this.prefs.mode : null;
-    const { byFolder } = collectVaultFolders(this.app);
-    const selectedEntry = (byFolder.get(this.prefs.folder) ?? []).find((t) => t.path === this.prefs.imagePath) ?? null;
-
     this.barEl.replaceChildren();
 
-    // Drag grip handle
-    const grip = createEl('button');
-    grip.type = 'button';
-    grip.className = 'aht-grip';
-    grip.setAttribute('aria-label', 'Move toolbar');
+    const grip = this.barEl.createEl('button', {
+      cls: 'aht-grip',
+      attr: { type: 'button', 'aria-label': 'Move toolbar' },
+    });
     setIcon(grip, 'grip-vertical');
     this.attachTooltip(grip, 'Move toolbar', 'Drag anywhere on the map');
     grip.addEventListener('pointerdown', (e) => this.beginDrag(e));
-    this.barEl.appendChild(grip);
 
-    // Paint / Road / River / Road & River overlays / Erase / Fog & Reveal
-    const paintBtn = this.makeIconBtn(
-      'paintbrush',
-      isSquare ? 'Paint square tiles' : 'Paint hex tiles',
-      hasGrid ? 'Click or drag · Alt / right-click erases' : 'Enable a square or hex grid to paint',
-      this.active && this.prefs.mode === 'paint',
-      !hasGrid,
-      () => this.toggleMode('paint'),
-    );
-    const roadBtn = this.makeIconBtn(
-      'route',
-      'Draw roads',
-      hasGrid ? `Drag across ${cellPlural} · click to cycle style · Alt / right-click erases` : 'Enable a square or hex grid to draw roads',
-      this.active && this.prefs.mode === 'road',
-      !hasGrid,
-      () => this.toggleMode('road'),
-    );
-    const riverBtn = this.makeIconBtn(
-      'waves',
-      'Draw rivers',
-      hasGrid ? `Drag across ${cellPlural} · click to cycle style · Alt / right-click erases` : 'Enable a square or hex grid to draw rivers',
-      this.active && this.prefs.mode === 'river',
-      !hasGrid,
-      () => this.toggleMode('river'),
-    );
-    const pathLayersBtn = this.makeIconBtn(
-      'layers',
-      'Road & river overlays',
-      'Choose road and river image folders or clear a layer',
-      false,
-      false,
-      () => {
-        this.hideTooltip();
-        if (pathMode) this.pathPopoverTab = pathMode;
-        this.openPopover = this.openPopover === 'paths' ? null : 'paths';
-        if (this.openPopover === 'paths') this.pathBridge?.preloadPaths(this.pathPopoverTab);
-        this.renderPopover();
-        this.renderBar(orientation);
-        this.positionPopover();
-      },
-      this.openPopover === 'paths',
-    );
-    const eraseBtn = this.makeIconBtn(
-      'eraser',
-      isSquare ? 'Erase square tiles' : 'Erase hex tiles',
-      hasGrid ? 'Click or drag to remove tiles, roads & rivers' : 'Enable a square or hex grid to erase',
-      this.active && this.prefs.mode === 'erase',
-      !hasGrid,
-      () => this.toggleMode('erase'),
-    );
-
-    const fogBtn = createEl('button');
-    fogBtn.type = 'button';
-    fogBtn.className = `aht-btn aht-fog-btn${revealing ? ' is-active' : (this.openPopover === 'fog' ? ' aht-choice is-active' : '')}${fogOn ? ' is-fog-on' : ''}`;
-    fogBtn.setAttribute('aria-label', 'Fog of War & Reveal');
-    fogBtn.disabled = !hasGrid;
-    setIcon(fogBtn, fogOn ? 'cloud' : 'cloud-off');
-    if (fogOn && !revealing) {
-      const dot = createSpan();
-      dot.className = 'aht-fog-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      fogBtn.appendChild(dot);
+    for (const tool of TOOLS) {
+      const on = this.active && this.prefs.mode === tool.mode;
+      const btn = this.addBarButton(tool.icon, tool.label, hasGrid ? tool.hint : 'Needs a square or hex grid', () =>
+        this.pickTool(tool.mode));
+      btn.disabled = !hasGrid;
+      btn.toggleClass('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+      if (tool.text) {
+        btn.addClass('aht-text-btn');
+        btn.createSpan({ text: tool.text });
+      }
+      if (tool.mode === 'reveal' && scopeKey && this.store.isFogEnabled(scopeKey)) {
+        btn.addClass('aht-fog-btn', 'is-fog-on');
+        if (!on) btn.createSpan({ cls: 'aht-fog-dot', attr: { 'aria-hidden': 'true' } });
+      }
     }
-    this.attachTooltip(
-      fogBtn,
-      'Fog of War & Reveal',
-      revealing ? `Revealing ${cellPlural} · click for fog options` : (fogOn ? 'Fog ON · click to reveal or configure' : 'Fog OFF · click to turn on'),
-    );
-    fogBtn.addEventListener('click', () => {
-      this.hideTooltip();
-      this.openPopover = this.openPopover === 'fog' ? null : 'fog';
-      this.renderPopover();
-      this.renderBar(orientation);
-      this.positionPopover();
+    this.barEl.createDiv({ cls: 'aht-bar-divider' });
+
+    const undo = this.addBarButton('undo-2', 'Undo', 'Undo last tile, path, or fog change', () => {
+      if (scopeKey) this.store.undo(scopeKey);
     });
-
-    this.barEl.append(paintBtn, roadBtn, riverBtn, pathLayersBtn, eraseBtn, fogBtn, this.makeGroupBreak());
-
-    // Tile Palette trigger (always shows the active terrain tile swatch)
-    const paletteBtn = createEl('button');
-    paletteBtn.type = 'button';
-    paletteBtn.className = `aht-btn aht-choice aht-swatch-btn${this.openPopover === 'palette' ? ' is-active' : ''}`;
-    paletteBtn.setAttribute('aria-label', selectedEntry ? `Tile palette: ${selectedEntry.name}` : 'Tile palette');
-    if (selectedEntry) {
-      const img = createEl('img');
-      img.src = selectedEntry.url;
-      img.alt = '';
-      paletteBtn.appendChild(img);
-    } else {
-      setIcon(paletteBtn, isSquare ? 'square' : 'hexagon');
-    }
-    this.attachTooltip(paletteBtn, 'Tile palette', selectedEntry ? selectedEntry.name : 'Choose a tile image');
-    paletteBtn.addEventListener('click', () => {
-      this.hideTooltip();
-      this.openPopover = this.openPopover === 'palette' ? null : 'palette';
-      this.renderPopover();
-      this.renderBar(orientation);
-      this.positionPopover();
+    undo.disabled = !scopeKey || !this.store.canUndo(scopeKey);
+    const redo = this.addBarButton('redo-2', 'Redo', 'Redo last tile, path, or fog change', () => {
+      if (scopeKey) this.store.redo(scopeKey);
     });
-
-    // Scale trigger
-    const scaleBtn = createEl('button');
-    scaleBtn.type = 'button';
-    scaleBtn.className = `aht-btn aht-choice aht-scale-btn${this.openPopover === 'scale' ? ' is-active' : ''}`;
-    scaleBtn.setAttribute('aria-label', `Tile scale: ${this.prefs.scale.toFixed(2)}x`);
-    scaleBtn.textContent = `${this.prefs.scale.toFixed(2)}×`;
-    this.attachTooltip(scaleBtn, 'Tile scale', 'Adjust tile size or apply to all');
-    scaleBtn.addEventListener('click', () => {
+    redo.disabled = !scopeKey || !this.store.canRedo(scopeKey);
+    const more = this.addBarButton('more-horizontal', 'Whole map', 'Fill, turn over, clear and more', () => {
       this.hideTooltip();
-      this.openPopover = this.openPopover === 'scale' ? null : 'scale';
-      this.renderPopover();
-      this.renderBar(orientation);
-      this.positionPopover();
+      this.setNote('');
+      this.openMenu = this.openMenu ? null : 'menu';
+      this.refresh();
     });
+    more.addClass('aht-choice');
+    more.toggleClass('is-active', this.openMenu !== null);
+    more.setAttribute('aria-expanded', String(this.openMenu !== null));
+  }
 
-    this.barEl.append(paletteBtn, scaleBtn, this.makeGroupBreak());
-
-    // Fill map / Clear all (open Yes/No confirmation popover before applying)
-    const fillBtn = this.makeIconBtn(
-      'paint-bucket',
-      `Fill all ${cellPlural}`,
-      !hasGrid
-        ? 'Needs a square or hex grid'
-        : (pathMode ? `Switch to Paint mode to fill ${cellPlural}` : 'Cover the whole map with the selected tile'),
-      false,
-      !hasGrid || !this.prefs.imagePath || pathMode !== null,
-      () => {
-        this.hideTooltip();
-        this.openPopover = this.openPopover === 'confirm-fill' ? null : 'confirm-fill';
-        this.renderPopover();
-        this.renderBar(orientation);
-        this.positionPopover();
-      },
-      this.openPopover === 'confirm-fill',
-    );
-    const clearBtn = this.makeIconBtn(
-      'trash-2',
-      'Clear all tiles',
-      totalPlaced > 0 ? this.formatClearSummary(tiles.length, roads.length, rivers.length, isSquare) : 'No tiles, roads, or rivers placed',
-      false,
-      totalPlaced === 0,
-      () => {
-        this.hideTooltip();
-        this.openPopover = this.openPopover === 'confirm-clear' ? null : 'confirm-clear';
-        this.renderPopover();
-        this.renderBar(orientation);
-        this.positionPopover();
-      },
-      this.openPopover === 'confirm-clear',
-    );
-    this.barEl.append(fillBtn, clearBtn, this.makeGroupBreak());
-
-    // Undo / Redo
-    const undoBtn = this.makeIconBtn(
-      'undo-2',
-      'Undo',
-      'Undo last tile, path, or fog change',
-      false,
-      !scopeKey || !this.store.canUndo(scopeKey),
-      () => { if (scopeKey) this.store.undo(scopeKey); },
-    );
-    const redoBtn = this.makeIconBtn(
-      'redo-2',
-      'Redo',
-      'Redo last tile, path, or fog change',
-      false,
-      !scopeKey || !this.store.canRedo(scopeKey),
-      () => { if (scopeKey) this.store.redo(scopeKey); },
-    );
-    const closeBtn = this.makeIconBtn(
-      'x',
-      'Hide Hex Tiles bar',
-      'Show again via Hexagon ribbon icon or Command Palette',
-      false,
-      false,
-      () => {
-        this.hideTooltip();
-        this.store.setPreferences({ barVisible: false });
-      },
-    );
-    this.barEl.append(undoBtn, redoBtn, this.makeGroupBreak(), closeBtn);
+  private currentPopover(): PopoverKind {
+    if (this.openMenu) return this.openMenu;
+    if (!this.active) return null;
+    if (this.prefs.mode === 'paint') return 'palette';
+    return this.prefs.mode === 'reveal' ? 'fog' : null;
   }
 
   private renderPopover(): void {
-    this.popoverEl.replaceChildren();
-    if (!this.openPopover) {
-      this.popoverEl.toggleClass('is-open', false);
+    const kind = this.currentPopover();
+    this.popoverEl.toggleClass('is-open', kind !== null);
+    this.popoverEl.toggleClass('is-menu', kind === 'menu');
+    if (kind === 'palette') {
+      const { folder, imagePath } = this.prefs;
+      const paths = (this.images.byFolder.get(folder) ?? []).map((image) => image.path);
+      const content = JSON.stringify([folder, imagePath, this.images.folders, paths]);
+      if (content === this.paletteContent) return;
+      const scrollTop = this.popoverEl.querySelector('.aht-grid')?.scrollTop ?? 0;
+      this.popoverEl.replaceChildren();
+      this.renderPalette();
+      const grid = this.popoverEl.querySelector('.aht-grid');
+      if (grid && this.paletteContent.startsWith(JSON.stringify([folder]).slice(0, -1))) grid.scrollTop = scrollTop;
+      this.paletteContent = content;
       return;
     }
-    this.hideTooltip();
-    this.popoverEl.toggleClass('is-open', true);
-    if (this.openPopover === 'palette') this.renderPalettePopover();
-    else if (this.openPopover === 'paths') this.renderPathPopover(this.pathPopoverTab);
-    else if (this.openPopover === 'scale') this.renderScalePopover();
-    else if (this.openPopover === 'fog') this.renderFogPopover();
-    else if (this.openPopover === 'confirm-fill') this.renderConfirmFillPopover();
-    else this.renderConfirmClearPopover();
-    this.positionPopover();
+    this.paletteContent = '';
+    this.popoverEl.replaceChildren();
+    if (kind === 'menu') this.renderMenu();
+    else if (kind === 'paths') this.renderPathPopover(this.pathPopoverTab);
+    else if (kind === 'fog') this.renderFogPopover();
   }
 
-  private formatClearSummary(tileCount: number, roadCount: number, riverCount: number, isSquare = false): string {
-    const parts: string[] = [];
-    const unit = (n: number): string => (isSquare ? (n === 1 ? 'square' : 'squares') : (n === 1 ? 'hex' : 'hexes'));
-    if (tileCount > 0) parts.push(`${tileCount} tile${tileCount === 1 ? '' : 's'}`);
-    if (roadCount > 0) parts.push(`${roadCount} road ${unit(roadCount)}`);
-    if (riverCount > 0) parts.push(`${riverCount} river ${unit(riverCount)}`);
-    return `Remove ${parts.join(', ')}`;
+  private renderHint(): void {
+    const text = this.note || (this.active && !(this.prefs.mode === 'select' && this.tileSelected) ? this.modeHint() : '');
+    if (this.hintEl.textContent !== text) this.hintEl.textContent = text;
+    this.hintEl.toggleClass('is-visible', text !== '');
+  }
+
+  private modeHint(): string {
+    const scopeKey = this.currentScopeKey();
+    const { mode, imagePath, span } = this.prefs;
+    switch (mode) {
+      case 'select':
+        return 'Click a tile to change it.';
+      case 'paint': {
+        if (!imagePath) return 'Put tile images in your vault to start painting.';
+        const orientation = this.handle.readState().layout?.orientation ?? 'flat';
+        const size = span > 1 ? ` at ${spanLabel(span, orientation)}` : '';
+        return `Painting ${imageName(imagePath)}${size}. Click once, then pull a corner to make it bigger.`;
+      }
+      case 'road':
+        return 'Drag from tile to tile to draw a road.';
+      case 'river':
+        return 'Drag from tile to tile to draw a river.';
+      case 'erase':
+        return 'Drag over tiles to erase them.';
+      case 'reveal':
+        return scopeKey && this.store.isFogEnabled(scopeKey)
+          ? 'Drag over tiles to reveal them. Alt covers them again.'
+          : 'Turn the fog on to start revealing tiles.';
+    }
+  }
+
+  /** Says what just happened, above the bar, until the next action. */
+  private setNote(note: string): void {
+    if (this.noteTimer !== null) window.clearTimeout(this.noteTimer);
+    this.noteTimer = note ? window.setTimeout(() => this.setNote(''), NOTE_MS) : null;
+    if (this.note === note) return;
+    this.note = note;
+    this.renderHint();
   }
 
   private renderPathPopover(kind: PathKind): void {
@@ -676,338 +610,138 @@ export class HexTileToolbar {
       onSwitchTab: (next) => {
         this.pathPopoverTab = next;
         this.pathBridge?.preloadPaths(next);
-        this.renderPopover();
+        this.refresh();
       },
       onPreload: (k) => this.pathBridge?.preloadPaths(k),
       onRefresh: () => this.refresh(),
     });
   }
 
-  private renderPalettePopover(): void {
-    const { folders, byFolder } = collectVaultFolders(this.app);
-
-    const folderLabel = createEl('label');
-    folderLabel.className = 'aht-field';
-    const labelText = createSpan();
-    labelText.className = 'aht-label';
-    labelText.textContent = 'Tile folder';
-    const select = createEl('select');
-    select.className = 'aht-select';
-    for (const dir of folders) {
-      const opt = createEl('option');
-      opt.value = dir;
-      opt.textContent = dir || '/';
-      if (dir === this.prefs.folder) opt.selected = true;
-      select.appendChild(opt);
-    }
-    select.addEventListener('change', () => {
-      this.prefs.folder = select.value;
-      const list = byFolder.get(this.prefs.folder) ?? [];
-      this.prefs.imagePath = list[0]?.path ?? null;
-      this.store.setPreferences({ folder: this.prefs.folder });
-      this.refresh();
+  private renderPalette(): void {
+    renderImagePicker(this.popoverEl, {
+      images: this.images,
+      folder: this.prefs.folder,
+      query: this.searchQuery,
+      selectedPath: this.prefs.imagePath,
+      onFolder: (folder) => {
+        this.prefs.folder = folder;
+        this.prefs.imagePath = null;
+        this.prefs.span = DEFAULT_TILE_SPAN;
+        this.store.setPreferences({ folder });
+      },
+      onQuery: (query) => {
+        this.searchQuery = query;
+      },
+      onPick: (image) => {
+        this.prefs.imagePath = image.path;
+        this.prefs.span = DEFAULT_TILE_SPAN;
+        this.refresh();
+      },
     });
-    folderLabel.append(labelText, select);
-
-    const search = createEl('input');
-    search.type = 'search';
-    search.className = 'aht-search';
-    search.placeholder = 'Filter tiles…';
-    search.value = this.searchQuery;
-
-    const grid = createDiv();
-    grid.className = 'aht-grid';
-
-    const renderTiles = (): void => {
-      grid.replaceChildren();
-      const q = this.searchQuery.trim().toLowerCase();
-      const list = (byFolder.get(this.prefs.folder) ?? []).filter((t) => !q || t.name.toLowerCase().includes(q));
-      if (list.length === 0) {
-        const empty = createDiv();
-        empty.className = 'aht-empty';
-        empty.textContent = 'No PNG or WebP images found in this folder.';
-        grid.appendChild(empty);
-        return;
-      }
-      for (const tile of list) {
-        const btn = createEl('button');
-        btn.type = 'button';
-        btn.className = `aht-swatch${tile.path === this.prefs.imagePath ? ' is-selected' : ''}`;
-        btn.setAttribute('aria-label', tile.name);
-        const img = createEl('img');
-        img.src = tile.url;
-        img.alt = tile.name;
-        img.loading = 'lazy';
-        const caption = createSpan();
-        caption.className = 'aht-swatch-name';
-        caption.textContent = tile.name;
-        btn.append(img, caption);
-        btn.addEventListener('click', () => {
-          this.prefs.imagePath = tile.path;
-          this.prefs.mode = 'paint';
-          this.openPopover = null;
-          if (!this.active) this.setActive(true);
-          else this.refresh();
-        });
-        grid.appendChild(btn);
-      }
-    };
-
-    search.addEventListener('input', () => {
-      this.searchQuery = search.value;
-      renderTiles();
-    });
-
-    renderTiles();
-    this.popoverEl.replaceChildren(folderLabel, search, grid);
   }
 
-  private renderScalePopover(): void {
+  private renderMenu(): void {
     const scopeKey = this.currentScopeKey();
-    const hasTiles = scopeKey ? this.store.getTiles(scopeKey).length > 0 : false;
+    const { layout } = this.handle.readState();
+    const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
+    const faceDown = tiles.filter((t) => t.faceDown === true).length;
+    const paths = scopeKey
+      ? this.store.getPaths(scopeKey, 'road').length + this.store.getPaths(scopeKey, 'river').length
+      : 0;
+    const { imagePath } = this.prefs;
 
-    const wrap = createDiv();
-    wrap.className = 'aht-scale-panel';
-
-    const label = createSpan();
-    label.className = 'aht-label';
-    label.textContent = 'Tile scale';
-
-    const row = createDiv();
-    row.className = 'aht-scale-row';
-
-    const minusBtn = createEl('button');
-    minusBtn.type = 'button';
-    minusBtn.className = 'aht-step-btn';
-    minusBtn.setAttribute('aria-label', 'Decrease scale by 0.01');
-    setIcon(minusBtn, 'minus');
-
-    const input = createEl('input');
-    input.type = 'number';
-    input.className = 'aht-scale-input';
-    input.setAttribute('aria-label', 'Tile scale');
-    input.min = String(HEX_TILE_SCALE_RANGE.min);
-    input.max = String(HEX_TILE_SCALE_RANGE.max);
-    input.step = String(HEX_TILE_SCALE_RANGE.step);
-    input.value = this.prefs.scale.toFixed(2);
-
-    const plusBtn = createEl('button');
-    plusBtn.type = 'button';
-    plusBtn.className = 'aht-step-btn';
-    plusBtn.setAttribute('aria-label', 'Increase scale by 0.01');
-    setIcon(plusBtn, 'plus');
-
-    const updateScale = (next: number, syncInput: boolean): void => {
-      this.prefs.scale = clampScale(next);
-      this.store.setPreferences({ scale: this.prefs.scale });
-      if (syncInput) input.value = this.prefs.scale.toFixed(2);
-      this.renderBar(this.handle.readState().layout?.orientation ?? null);
+    this.popoverEl.createDiv({ cls: 'aht-label', text: 'Whole map' });
+    const add = (text: string, enabled: boolean, run: () => string): HTMLButtonElement => {
+      const btn = this.popoverEl.createEl('button', { cls: 'aht-row-btn', text, attr: { type: 'button' } });
+      btn.disabled = !enabled;
+      btn.addEventListener('click', () => {
+        this.openMenu = null;
+        const note = run();
+        this.refresh();
+        this.setNote(note);
+      });
+      return btn;
     };
 
-    minusBtn.addEventListener('click', () => updateScale(this.prefs.scale - HEX_TILE_SCALE_RANGE.step, true));
-    plusBtn.addEventListener('click', () => updateScale(this.prefs.scale + HEX_TILE_SCALE_RANGE.step, true));
-    input.addEventListener('input', () => {
-      const parsed = Number.parseFloat(input.value);
-      if (Number.isFinite(parsed) && parsed >= HEX_TILE_SCALE_RANGE.min && parsed <= HEX_TILE_SCALE_RANGE.max) {
-        updateScale(parsed, false);
-      }
+    add(
+      `Fill empty cells with ${imagePath ? imageName(imagePath) : 'a tile'}`,
+      Boolean(layout && scopeKey && imagePath),
+      () => (this.fillMap() > 0 ? 'Map filled. Undo puts it back.' : 'Every cell already has a tile.'),
+    );
+    add('Turn every tile face down', faceDown < tiles.length, () => {
+      if (scopeKey) this.store.flipAllTiles(scopeKey, true);
+      return 'Every tile is face down.';
     });
-    input.addEventListener('blur', () => { input.value = this.prefs.scale.toFixed(2); });
-
-    row.append(minusBtn, input, plusBtn);
-
-    const presets = createDiv();
-    presets.className = 'aht-presets';
-    for (const preset of SCALE_PRESETS) {
-      const btn = createEl('button');
-      btn.type = 'button';
-      btn.className = `aht-preset-btn${Math.abs(this.prefs.scale - preset) < 0.005 ? ' is-selected' : ''}`;
-      btn.textContent = `${preset.toFixed(2)}×`;
-      btn.addEventListener('click', () => {
-        updateScale(preset, true);
-      });
-      presets.appendChild(btn);
-    }
-
-    const applyBtn = createEl('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'aht-apply-btn';
-    applyBtn.textContent = 'Apply scale to all placed tiles';
-    applyBtn.disabled = !hasTiles;
-    applyBtn.addEventListener('click', () => {
-      if (scopeKey) this.store.setAllScale(scopeKey, this.prefs.scale);
-      this.openPopover = null;
-      this.renderPopover();
-      this.renderBar(this.handle.readState().layout?.orientation ?? null);
+    add('Turn every tile face up', faceDown > 0, () => {
+      if (scopeKey) this.store.flipAllTiles(scopeKey, false);
+      return 'Every tile is face up.';
     });
-
-    wrap.append(label, row, presets, applyBtn);
-    this.popoverEl.replaceChildren(wrap);
+    this.popoverEl.appendChild(this.makeToggleRow(
+      'See fronts through backs',
+      'Only you see them, in the GM view',
+      this.store.getPreferences().gmFlipPeek !== false,
+      (next) => this.store.setPreferences({ gmFlipPeek: next }),
+    ));
+    const images = this.popoverEl.createEl('button', {
+      cls: 'aht-row-btn',
+      text: 'Road and river images…',
+      attr: { type: 'button' },
+    });
+    images.addEventListener('click', () => {
+      this.openMenu = 'paths';
+      this.refresh();
+    });
+    add('Hide this toolbar', true, () => {
+      this.store.setPreferences({ barVisible: false });
+      return '';
+    });
+    add('Clear tiles, roads and rivers', tiles.length + paths > 0, () => {
+      if (scopeKey) this.store.clearTiles(scopeKey);
+      return 'Map cleared. Undo puts it back.';
+    }).addClass('is-danger');
   }
 
   private renderFogPopover(): void {
-    const isSquare = this.handle.readState().layout?.orientation === 'square';
-    const cellPlural = isSquare ? 'squares' : 'hexes';
     const scopeKey = this.currentScopeKey();
-    const tiles = scopeKey ? this.store.getTiles(scopeKey) : [];
-    const fogOn = scopeKey ? this.store.isFogEnabled(scopeKey) : false;
-    const revealing = this.active && this.prefs.mode === 'reveal';
-    const revealedCount = scopeKey ? Object.keys(this.store.getRevealedSet(scopeKey)).length : 0;
+    if (!scopeKey) return;
+    const isSquare = this.handle.readState().layout?.orientation === 'square';
+    const tiles = this.store.getTiles(scopeKey);
+    const revealed = this.store.getRevealedSet(scopeKey);
+    const hidden = tiles.filter((t) => !revealed[t.id]).length;
+    const fogOn = this.store.isFogEnabled(scopeKey);
     const savedPrefs = this.store.getPreferences();
 
-    const wrap = createDiv();
-    wrap.className = 'aht-fog-panel';
-
-    const fogRow = this.makeToggleRow(
-      isSquare ? 'Tile Fog of War' : 'Hex Fog of War',
-      fogOn ? `${revealedCount} / ${tiles.length} discovered` : `Cover undiscovered ${cellPlural} with clouds`,
-      fogOn,
-      (next) => {
-        if (!scopeKey) return;
-        this.store.setFogEnabled(scopeKey, next);
-      },
-    );
-
-    const translucentRow = this.makeToggleRow(
-      'See through in GM view',
-      'Show clouds at 50% opacity for you',
-      savedPrefs.gmFogTranslucent === true,
-      (next) => this.store.setPreferences({ gmFogTranslucent: next }),
-      !fogOn,
-    );
-
-    const ringRow = this.makeToggleRow(
-      'Reveal adjacent ring',
-      isSquare ? 'Clicking a square also reveals its 8 neighbors' : 'Clicking a hex also reveals its 6 neighbors',
-      savedPrefs.revealRing === true,
-      (next) => this.store.setPreferences({ revealRing: next }),
-      !fogOn,
-    );
-
-    const actions = createDiv();
-    actions.className = 'aht-fog-actions';
-
-    const hideAllBtn = createEl('button');
-    hideAllBtn.type = 'button';
-    hideAllBtn.className = 'aht-preset-btn';
-    hideAllBtn.textContent = `Hide all ${cellPlural}`;
-    hideAllBtn.disabled = !fogOn || revealedCount === 0;
-    hideAllBtn.addEventListener('click', () => {
-      if (scopeKey) this.store.hideAll(scopeKey);
+    const row = this.popoverEl.createDiv({ cls: 'aht-fog-actions' });
+    const power = row.createEl('button', {
+      cls: 'aht-preset-btn',
+      text: fogOn ? 'Fog is on' : 'Fog is off',
+      attr: { type: 'button', role: 'switch', 'aria-checked': String(fogOn) },
     });
+    power.toggleClass('is-on', fogOn);
+    power.addEventListener('click', () => this.store.setFogEnabled(scopeKey, !fogOn));
+    const reveal = row.createEl('button', { cls: 'aht-preset-btn', text: 'Reveal all', attr: { type: 'button' } });
+    reveal.disabled = !fogOn || hidden === 0;
+    reveal.addEventListener('click', () => this.store.revealAll(scopeKey));
+    const hide = row.createEl('button', { cls: 'aht-preset-btn', text: 'Hide all', attr: { type: 'button' } });
+    hide.disabled = !fogOn || Object.keys(revealed).length === 0;
+    hide.addEventListener('click', () => this.store.hideAll(scopeKey));
 
-    const revealAllBtn = createEl('button');
-    revealAllBtn.type = 'button';
-    revealAllBtn.className = 'aht-preset-btn';
-    revealAllBtn.textContent = `Reveal all ${cellPlural}`;
-    revealAllBtn.disabled = !fogOn || tiles.length === 0 || revealedCount >= tiles.length;
-    revealAllBtn.addEventListener('click', () => {
-      if (scopeKey) this.store.revealAll(scopeKey);
-    });
-
-    actions.append(hideAllBtn, revealAllBtn);
-
-    const revealToolBtn = createEl('button');
-    revealToolBtn.type = 'button';
-    revealToolBtn.className = 'aht-apply-btn';
-    revealToolBtn.textContent = revealing ? `Stop revealing ${cellPlural}` : `Reveal ${cellPlural} (click / drag · Alt re-hides)`;
-    revealToolBtn.disabled = !fogOn;
-    revealToolBtn.addEventListener('click', () => {
-      this.openPopover = null;
-      if (revealing) {
-        this.setActive(false);
-      } else {
-        this.prefs.mode = 'reveal';
-        if (!this.active) this.setActive(true);
-        else this.refresh();
-      }
-    });
-
-    wrap.append(fogRow, translucentRow, ringRow, actions, revealToolBtn);
-    this.popoverEl.replaceChildren(wrap);
-  }
-
-  private renderConfirmFillPopover(): void {
-    const snap = this.handle.readState();
-    const isSquare = snap.layout?.orientation === 'square';
-    const cellNoun = isSquare ? 'square' : 'hex';
-    const cellPlural = isSquare ? 'squares' : 'hexes';
-    const rect = this.handle.getMapRect();
-    const cellCount = snap.layout && rect ? hexesInMapRect(snap.layout, rect).length : 0;
-    const tileName = this.prefs.imagePath?.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'the selected tile';
-
-    this.renderConfirmPopover(
-      `Fill all ${cellPlural}?`,
-      cellCount > 0
-        ? `This will fill ${cellCount} ${cellPlural} on this map with "${tileName}", replacing any tiles already placed.`
-        : `This will fill every ${cellNoun} on this map with "${tileName}", replacing any tiles already placed.`,
-      'Yes, fill all',
-      false,
-      () => {
-        this.fillMap();
-        this.openPopover = null;
-        this.refresh();
-      },
+    this.popoverEl.append(
+      this.makeToggleRow(
+        'See through in GM view',
+        'Show clouds at 50% opacity for you',
+        savedPrefs.gmFogTranslucent === true,
+        (next) => this.store.setPreferences({ gmFogTranslucent: next }),
+        !fogOn,
+      ),
+      this.makeToggleRow(
+        'Reveal adjacent ring',
+        isSquare ? 'Clicking a square also reveals its 8 neighbors' : 'Clicking a hex also reveals its 6 neighbors',
+        savedPrefs.revealRing === true,
+        (next) => this.store.setPreferences({ revealRing: next }),
+        !fogOn,
+      ),
     );
-  }
-
-  private renderConfirmClearPopover(): void {
-    const isSquare = this.handle.readState().layout?.orientation === 'square';
-    const scopeKey = this.currentScopeKey();
-    const tileCount = scopeKey ? this.store.getTiles(scopeKey).length : 0;
-    const roadCount = scopeKey ? this.store.getPaths(scopeKey, 'road').length : 0;
-    const riverCount = scopeKey ? this.store.getPaths(scopeKey, 'river').length : 0;
-    const summary = this.formatClearSummary(tileCount, roadCount, riverCount, isSquare);
-
-    this.renderConfirmPopover(
-      'Clear all tiles?',
-      `This will ${summary.toLowerCase()} placed on this level.`,
-      'Yes, clear all',
-      true,
-      () => {
-        if (scopeKey) this.store.clearTiles(scopeKey);
-        this.openPopover = null;
-        this.refresh();
-      },
-    );
-  }
-
-  private renderConfirmPopover(
-    title: string,
-    description: string,
-    yesLabel: string,
-    destructive: boolean,
-    onConfirm: () => void,
-  ): void {
-    const wrap = createDiv();
-    wrap.className = 'aht-confirm-panel';
-
-    const heading = createDiv();
-    heading.className = 'aht-confirm-title';
-    heading.textContent = title;
-
-    const body = createDiv();
-    body.className = 'aht-confirm-body';
-    body.textContent = description;
-
-    const actions = createDiv();
-    actions.className = 'aht-confirm-actions';
-
-    const noBtn = createEl('button');
-    noBtn.type = 'button';
-    noBtn.className = 'aht-preset-btn';
-    noBtn.textContent = 'No';
-    noBtn.addEventListener('click', () => this.closePopover());
-
-    const yesBtn = createEl('button');
-    yesBtn.type = 'button';
-    yesBtn.className = destructive ? 'aht-danger-btn' : 'aht-apply-btn';
-    yesBtn.textContent = yesLabel;
-    yesBtn.addEventListener('click', onConfirm);
-
-    actions.append(noBtn, yesBtn);
-    wrap.append(heading, body, actions);
-    this.popoverEl.replaceChildren(wrap);
   }
 
   private makeToggleRow(
@@ -1045,46 +779,28 @@ export class HexTileToolbar {
     return row;
   }
 
-  private fillMap(): void {
-    const snap = this.handle.readState();
+  /** Puts the chosen tile on every cell that has none. Returns how many it placed. */
+  private fillMap(): number {
+    const { layout } = this.handle.readState();
     const rect = this.handle.getMapRect();
-    if (!snap.mapPath || !snap.layout || !rect || !this.prefs.imagePath) return;
-    const scopeKey = sceneLevelKey(snap.mapPath, snap.viewedLevel);
-    const coords = hexesInMapRect(snap.layout, rect);
-    const imagePath = this.prefs.imagePath;
-    const scale = this.prefs.scale;
-    this.store.setTiles(scopeKey, coords.map(({ q, r }) => ({ q, r, imagePath, scale })));
+    const scopeKey = this.currentScopeKey();
+    const { imagePath, scale } = this.prefs;
+    if (!scopeKey || !layout || !rect || !imagePath) return 0;
+    const cells = footprintAnchorsInMapRect(layout, rect, DEFAULT_TILE_SPAN);
+    return this.store.fillEmptyCells(scopeKey, cells, { imagePath, scale }, layout.orientation);
   }
 
-  private makeIconBtn(
-    icon: string,
-    label: string,
-    hint: string,
-    active: boolean,
-    disabled: boolean,
-    onClick: () => void,
-    choiceActive = false,
-  ): HTMLButtonElement {
-    const btn = createEl('button');
-    btn.type = 'button';
-    btn.className = `aht-btn${active ? ' is-active' : (choiceActive ? ' aht-choice is-active' : '')}`;
-    btn.setAttribute('aria-label', label);
-    btn.disabled = disabled;
+  private addBarButton(icon: string, label: string, hint: string, onClick: () => void): HTMLButtonElement {
+    const btn = this.barEl.createEl('button', { cls: 'aht-btn', attr: { type: 'button', 'aria-label': label } });
     setIcon(btn, icon);
     this.attachTooltip(btn, label, hint);
     btn.addEventListener('click', onClick);
     return btn;
   }
 
-  private makeGroupBreak(): HTMLSpanElement {
-    const spacer = createSpan();
-    spacer.className = 'aht-group-break';
-    spacer.setAttribute('aria-hidden', 'true');
-    return spacer;
-  }
-
   destroy(): void {
     this.setActive(false);
+    this.setNote('');
     this.resizeObserver.disconnect();
     this.root.ownerDocument.removeEventListener('pointerdown', this.onDocPointerDown);
     window.removeEventListener('pointermove', this.onWinPointerMove);
@@ -1092,6 +808,7 @@ export class HexTileToolbar {
     window.removeEventListener('pointercancel', this.onWinPointerUp);
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+    this.stateListeners.clear();
     this.root.remove();
   }
 }

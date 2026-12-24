@@ -51,7 +51,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
     const roadLinkCount = Object.keys(this.store.getPathMappings('road')).length;
     const roadLinkNote = roadLinkCount > 0 ? ` ${roadLinkCount} predefined shape${roadLinkCount === 1 ? '' : 's'} linked manually.` : '';
     const roadStatus = !prefs.roadFolder
-      ? `Using built-in drawn roads.${roadLinkNote} Choose a folder above or link shapes from the toolbar's Road & river overlays button.`
+      ? `Using built-in drawn roads.${roadLinkNote} Choose a folder above or link shapes from the toolbar's Whole map menu.`
       : roadCount > 0
         ? `${roadCount} road image${roadCount === 1 ? '' : 's'} found in ${roadEffective}.${roadLinkNote}`
         : `No images in ${prefs.roadFolder} yet, so built-in drawn roads are used.${roadLinkNote}`;
@@ -61,7 +61,7 @@ export class HexTilesSettingTab extends PluginSettingTab {
     const riverLinkCount = Object.keys(this.store.getPathMappings('river')).length;
     const riverLinkNote = riverLinkCount > 0 ? ` ${riverLinkCount} predefined shape${riverLinkCount === 1 ? '' : 's'} linked manually.` : '';
     const riverStatus = !prefs.riverFolder
-      ? `Using built-in drawn rivers.${riverLinkNote} Choose a folder above or link shapes from the toolbar's Road & river overlays button.`
+      ? `Using built-in drawn rivers.${riverLinkNote} Choose a folder above or link shapes from the toolbar's Whole map menu.`
       : riverCount > 0
         ? `${riverCount} river image${riverCount === 1 ? '' : 's'} found in ${riverEffective}.${riverLinkNote}`
         : `No images in ${prefs.riverFolder} yet, so built-in drawn rivers are used.${riverLinkNote}`;
