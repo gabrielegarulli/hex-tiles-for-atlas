@@ -20,6 +20,7 @@ import {
   imageName,
   renderImagePicker,
 } from './imagePicker';
+import { keepFocus } from './keepFocus';
 import { placePanel, type ScreenRect } from './panelPlacement';
 import { isTileBackFolderPath } from './tileBackAssets';
 import { sceneLevelKey, type HexTileStore, type ScopeSnapshot } from './tileStore';
@@ -225,9 +226,9 @@ export class TileOverlay implements TileSelection {
       this.frame = null;
       if (!this.visibleTile()) return;
       this.place();
-      this.frame = window.requestAnimationFrame(tick);
+      this.frame = this.handle.win.requestAnimationFrame(tick);
     };
-    this.frame = window.requestAnimationFrame(tick);
+    this.frame = this.handle.win.requestAnimationFrame(tick);
   }
 
   private place(): void {
@@ -314,8 +315,10 @@ export class TileOverlay implements TileSelection {
     if (content === this.panelContent && this.panelEl.childElementCount > 0) return;
     this.panelContent = content;
 
-    const active = this.panelEl.ownerDocument.activeElement;
-    const focused = this.panelEl.contains(active) ? active?.getAttribute('data-aht') : null;
+    keepFocus(this.panelEl, () => this.fillPanel(scopeKey, tile, backPath, fogged, others));
+  }
+
+  private fillPanel(scopeKey: string, tile: HexTile, backPath: string | null, fogged: boolean, others: number): void {
     const scrollTop = this.panelEl.querySelector('.aht-grid')?.scrollTop ?? 0;
     this.scaleInput = null;
     this.scaleText = null;
@@ -354,7 +357,6 @@ export class TileOverlay implements TileSelection {
     if (this.scaleOpen) this.addScale(scopeKey, tile);
     if (this.picker) this.addPicker(scopeKey, tile, this.picker, others);
 
-    if (focused) this.panelEl.querySelector<HTMLElement>(`[data-aht="${focused}"]`)?.focus();
     const grid = this.panelEl.querySelector('.aht-grid');
     if (grid) grid.scrollTop = scrollTop;
   }
@@ -503,7 +505,7 @@ export class TileOverlay implements TileSelection {
   }
 
   destroy(): void {
-    if (this.frame !== null) window.cancelAnimationFrame(this.frame);
+    if (this.frame !== null) this.handle.win.cancelAnimationFrame(this.frame);
     this.frame = null;
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;

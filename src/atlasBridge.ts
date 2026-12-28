@@ -60,7 +60,9 @@ export interface PixiKit {
 
 export interface AtlasStoreSnapshot {
   readonly mapPath: string | null;
+  /** The level on screen, or `null` while the scene has no levels. */
   readonly viewedLevel: string | null;
+  readonly firstLevel: string | null;
   readonly activeTool: string | null;
   readonly isGMView: boolean;
   readonly isPlayerView: boolean;
@@ -70,6 +72,8 @@ export interface AtlasStoreSnapshot {
 
 export interface AtlasViewHandle {
   readonly leaf: WorkspaceLeaf;
+  /** The window the view is in: a popout has its own, with its own pointer and key events. */
+  readonly win: Window;
   readonly containerEl: HTMLElement;
   readonly canvas: HTMLCanvasElement;
   readonly viewport: PixiViewport;
@@ -88,16 +92,17 @@ function callMethod(target: unknown, name: string): unknown {
 
 function readSnapshot(raw: unknown): AtlasStoreSnapshot {
   const s = (raw && typeof raw === 'object' ? raw : {}) as UnknownRecord;
-  const levels = Array.isArray(s.levels) ? s.levels : null;
-  const rawViewed = typeof s.viewedLevel === 'string' && s.viewedLevel !== '' ? s.viewedLevel : null;
-  const firstLevel = levels && levels.length > 0 && levels[0] && typeof levels[0] === 'object'
-    ? ((levels[0] as UnknownRecord).id as string | undefined) ?? null
-    : null;
-  const viewedLevel = levels && levels.length > 1 ? (rawViewed ?? firstLevel) : null;
+  const levelIds = (Array.isArray(s.levels) ? s.levels as unknown[] : [])
+    .map((level) => (level && typeof level === 'object' ? (level as UnknownRecord).id : undefined))
+    .filter((id): id is string => typeof id === 'string' && id !== '');
+  const firstLevel = levelIds[0] ?? null;
+  // As Atlas VTT does: a level that is gone, or none chosen, means the first one.
+  const viewedLevel = typeof s.viewedLevel === 'string' && levelIds.includes(s.viewedLevel) ? s.viewedLevel : firstLevel;
 
   return {
     mapPath: typeof s.mapPath === 'string' && s.mapPath !== '' ? s.mapPath : null,
     viewedLevel,
+    firstLevel,
     activeTool: typeof s.activeTool === 'string' ? s.activeTool : null,
     isGMView: s.isGMView !== false,
     isPlayerView: s.isPlayerView === true,
@@ -106,47 +111,89 @@ function readSnapshot(raw: unknown): AtlasStoreSnapshot {
   };
 }
 
-/** Finds all currently mounted Atlas VTT map views with a live Pixi viewport and store. */
-export function discoverAtlasViews(app: App): AtlasViewHandle[] {
-  const handles: AtlasViewHandle[] = [];
-  for (const leaf of app.workspace.getLeavesOfType(ATLAS_VIEW_TYPE)) {
-    const view = leaf.view as unknown as UnknownRecord;
-    const store = view?.atlasStore as
-      | { getState?: () => unknown; subscribe?: (fn: () => void) => () => void }
-      | undefined;
-    if (!store?.getState || !store?.subscribe) continue;
+/** An element of any window: `instanceof` only knows the main window's classes. */
+function isElement(value: unknown, tagName?: string): value is HTMLElement {
+  if (!value || typeof value !== 'object') return false;
+  const tag = (value as { tagName?: unknown }).tagName;
+  return typeof tag === 'string' && (tagName === undefined || tag.toUpperCase() === tagName);
+}
 
-    const rendererService = callMethod(view._serviceManager, 'getRendererService');
-    const renderer = callMethod(view, 'getRenderer') ?? callMethod(rendererService, 'getRenderer');
-    const viewport = (callMethod(renderer, 'getViewportInstance') ?? callMethod(rendererService, 'getViewport')) as
-      | PixiViewport
-      | undefined;
-    const pixiApp = callMethod(renderer, 'getAppInstance') as UnknownRecord | undefined;
-    const canvas = pixiApp?.canvas;
-    const containerEl = view.containerEl;
+/** Runs `listener` so that a mistake in it can't stop Atlas VTT from updating its own state. */
+function guarded(listener: () => void): () => void {
+  return () => {
+    try {
+      listener();
+    } catch (err) {
+      console.error('[hex-tiles-for-atlas] Could not follow a change in Atlas VTT:', err);
+    }
+  };
+}
 
-    if (!viewport || !(canvas instanceof HTMLCanvasElement) || !(containerEl instanceof HTMLElement)) continue;
+function readHandle(leaf: WorkspaceLeaf): AtlasViewHandle | 'waiting' | 'unreachable' {
+  const view = leaf.view as unknown as UnknownRecord;
+  const store = view.atlasStore as
+    | { getState?: () => unknown; subscribe?: (fn: () => void) => () => void }
+    | undefined;
+  if (typeof store?.getState !== 'function' || typeof store.subscribe !== 'function') return 'unreachable';
 
-    handles.push({
-      leaf,
-      containerEl,
-      canvas,
-      viewport,
-      subscribe: (listener) => store.subscribe!(() => listener()),
-      readState: () => readSnapshot(store.getState!()),
-      getMapRect: () => {
-        const rect = callMethod(renderer, 'getMapRect') as UnknownRecord | null | undefined;
-        if (!rect || typeof rect.width !== 'number' || typeof rect.height !== 'number') return null;
-        return {
-          x: typeof rect.x === 'number' ? rect.x : 0,
-          y: typeof rect.y === 'number' ? rect.y : 0,
-          width: rect.width,
-          height: rect.height,
-        };
-      },
-    });
+  const rendererService = callMethod(view._serviceManager, 'getRendererService');
+  const renderer = callMethod(view, 'getRenderer') ?? callMethod(rendererService, 'getRenderer');
+  const viewport = (callMethod(renderer, 'getViewportInstance') ?? callMethod(rendererService, 'getViewport')) as
+    | PixiViewport
+    | undefined;
+  const pixiApp = callMethod(renderer, 'getAppInstance') as UnknownRecord | undefined;
+  const canvas = pixiApp?.canvas;
+  const { containerEl } = view;
+
+  if (!viewport || !isElement(canvas, 'CANVAS') || !isElement(containerEl)) {
+    const { mapPath, isMapLoading } = readSnapshot(store.getState());
+    return mapPath && !isMapLoading ? 'unreachable' : 'waiting';
   }
-  return handles;
+
+  return {
+    leaf,
+    win: containerEl.ownerDocument.defaultView ?? window,
+    containerEl,
+    canvas: canvas as HTMLCanvasElement,
+    viewport,
+    subscribe: (listener) => store.subscribe!(guarded(listener)),
+    readState: () => readSnapshot(store.getState!()),
+    getMapRect: () => {
+      const rect = callMethod(renderer, 'getMapRect') as UnknownRecord | null | undefined;
+      if (!rect || typeof rect.width !== 'number' || typeof rect.height !== 'number') return null;
+      return {
+        x: typeof rect.x === 'number' ? rect.x : 0,
+        y: typeof rect.y === 'number' ? rect.y : 0,
+        width: rect.width,
+        height: rect.height,
+      };
+    },
+  };
+}
+
+export interface AtlasViews {
+  readonly handles: AtlasViewHandle[];
+  /** Open maps whose insides aren't where this plugin looks for them. Normal for a moment while one opens. */
+  readonly unreachable: WorkspaceLeaf[];
+}
+
+/** Finds all currently mounted Atlas VTT map views with a live Pixi viewport and store. */
+export function discoverAtlasViews(app: App): AtlasViews {
+  const handles: AtlasViewHandle[] = [];
+  const unreachable: WorkspaceLeaf[] = [];
+  for (const leaf of app.workspace.getLeavesOfType(ATLAS_VIEW_TYPE)) {
+    // A tab that hasn't been looked at yet has no view behind it.
+    if (leaf.isDeferred) continue;
+    let found: ReturnType<typeof readHandle>;
+    try {
+      found = readHandle(leaf);
+    } catch {
+      found = 'unreachable';
+    }
+    if (found === 'unreachable') unreachable.push(leaf);
+    else if (found !== 'waiting') handles.push(found);
+  }
+  return { handles, unreachable };
 }
 
 /** How the map is panned and zoomed: canvas pixels = world × `scale` + (`x`, `y`). */

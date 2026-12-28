@@ -59,8 +59,9 @@ request, with no secrets.
 
 ## Running it in a test vault
 
-The tests cover the hex geometry and the tile store, not the toolbar or the
-map, so try every change in Obsidian itself.
+The tests cover the hex geometry, the tile store, and the pointer and drawing
+code against stand-ins for Atlas VTT. They don't cover the toolbar or a real map,
+so try every change in Obsidian itself.
 
 1. **Make a vault just for this**, with the **Atlas VTT** plugin and a scene
    on a hex grid, a folder of tile images and, to try the fog, a folder of
@@ -93,11 +94,13 @@ Check your change in both the light and the dark theme.
 | `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, its PIXI viewport, its scene |
 | `src/hexGeometry.ts` | Hex maths: pixel ↔ hex, neighbours, draw order |
 | `src/hexTileLayer.ts` | Draws tiles and fog on the map |
-| `src/hexTileController.ts` | Turns pointer input into select, move, resize, paint, erase and reveal |
+| `src/hexTileController.ts` | Turns pointer input into select, move, resize, paint, fill, erase and reveal |
 | `src/hexTileToolbar.ts` | The toolbar and its popovers |
 | `src/tileOverlay.ts` | The selected tile's outline, handles and panel |
 | `src/panelPlacement.ts` | Where that panel goes, clear of the toolbar |
 | `src/imagePicker.ts` | Folder, search and image grid, shared by the palette and the panel |
+| `src/keepFocus.ts` | Keeps the keyboard focus on a control when its panel is drawn again |
+| `src/renameTracker.ts` | Collects renamed images and folders, so saved tiles can follow them |
 | `src/tileBackAssets.ts` | Finds a tile's back image, and draws the built-in backs and badges |
 | `src/tileStore.ts` | Saved tiles, fog, undo/redo and preferences, per scene and level |
 | `src/fogAssets.ts` | Lists the fog folder's images, and draws the built-in clouds |

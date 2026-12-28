@@ -14,6 +14,8 @@ It is still young. Please [report what you find](../../issues).
 
 - **Paint** a tile on a hex or square, or drag to paint a run of them. Paint
   over a tile to swap it.
+- **Fill**: click a tile to change it and the matching tiles touching it to
+  another image, or click a gap to fill it.
 - **Select** a tile to change it right on the map: drag its middle to move it,
   or pull a corner to stretch it over more cells.
 - **Give a tile two sides**: choose an image for its back, then turn it over.
@@ -24,7 +26,8 @@ It is still young. Please [report what you find](../../issues).
   right-click to erase just that layer.
 - **Erase** tiles (and any roads or rivers on them), or hold **Alt** while painting.
 - **Scale** the art to fit your grid, for one tile or for every tile at once.
-- **Fog of war and reveal**: cover the map, or just one tile, in fog and uncover it tile by tile.
+- **Fog of war and reveal**: cover the whole map, only your tiles, or just one
+  tile in fog, and uncover it tile by tile.
   **Alt** hides a hex again. The clouds are your own images, or plain
   built-in ones.
 - **Undo and redo**, and a toolbar you can drag anywhere on the map.
@@ -76,6 +79,18 @@ position** brings a toolbar you dragged off screen back.
 3. A tile you paint on its own gets **corner handles** straight away. Pull one
    to make the tile bigger. Tiles you paint next take the same size.
 
+### Filling
+
+Click **Fill**, choose a tile image, then click on the map:
+
+- **On a tile**: it changes to the chosen image, and so do the tiles with the
+  same image that touch it. Tiles with that image elsewhere on the map stay as
+  they are. Size, back and fog stay too.
+- **On an empty cell**: the gap around it is filled, up to the tiles around it
+  and the edge of the map. The scene needs a map image, which sets that edge.
+
+A scene can hold 10,000 tiles.
+
 ### Changing a tile
 
 Click **Select**, then click a tile. Drag its middle to move it, or a corner to
@@ -105,6 +120,24 @@ and river images, hides the toolbar, or clears the map. **Undo** takes any of th
 map changes back.
 
 **X** turns the tools on and off, and **Escape** steps back out of what is open.
+While the tools are on, **Ctrl/Cmd + Z** undoes, and **Ctrl/Cmd + Shift + Z** or
+**Ctrl/Cmd + Y** redoes.
+
+### Fog of war
+
+Click the **cloud** and turn the fog on, then drag over the map to uncover it.
+**Alt** or a right-click covers it again. **Cover ground with no tile** decides
+whether the fog is over the whole map or only over your tiles. It is on when you
+turn the fog on, but a scene that already had fog before this choice existed
+keeps covering only its tiles until you switch it on.
+
+Players don't see roads and rivers on a tile that is face down.
+
+### Renaming and missing images
+
+Rename or move tile images, their folders and scenes inside Obsidian and your
+maps follow. A tile whose image is gone shows a red dashed placeholder until the
+image is back or you choose another.
 
 ## Fog images
 
