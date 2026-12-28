@@ -6,11 +6,10 @@ import {
   DEFAULT_TILE_SPAN,
   edgeDeltas,
   edgeDirection,
+  hexNeighbors,
   MAX_HEX_TILES,
   oppositeDirection,
-  tileCoversCell,
   tileFootprintCells,
-  tilesOverlap,
 } from './hexGeometry';
 import { isPathShapeId, pathShapesForOrientation, rotationStepsForShapeId } from './pathMatcher';
 import type {
@@ -49,6 +48,7 @@ export function sceneLevelKey(mapPath: string, levelId?: string | null): string 
   return levelId ? `${mapPath}::${levelId}` : mapPath;
 }
 
+/** One scene level at a moment. Its records are shared with the store and must not be changed. */
 export interface ScopeSnapshot {
   readonly tiles: Record<string, HexTile>;
   readonly roads: Record<string, HexPathCell>;
@@ -62,27 +62,26 @@ interface HistoryEntry {
   readonly after: ScopeSnapshot;
 }
 
-function cloneTiles(rec: Readonly<Record<string, HexTile>>): Record<string, HexTile> {
-  const out: Record<string, HexTile> = {};
-  for (const [k, v] of Object.entries(rec)) out[k] = { ...v };
-  return out;
+type TileRecord = Record<string, HexTile>;
+type PathRecord = Record<string, HexPathCell>;
+
+/** Which cells the multi-cell tiles of one tile record cover, so a cell is looked up, not searched for. */
+interface CoverIndex {
+  readonly orientation: GridOrientation;
+  /** Cell key -> id of the multi-cell tile over it. Single-cell tiles are found by their own key. */
+  readonly cells: Map<string, string>;
+  count: number;
+  /** Two footprints share a cell (saved on another grid type), so removing one needs a fresh index. */
+  overlapping: boolean;
 }
 
-function clonePaths(rec: Readonly<Record<string, HexPathCell>>): Record<string, HexPathCell> {
-  const out: Record<string, HexPathCell> = {};
-  for (const [k, v] of Object.entries(rec)) out[k] = { ...v };
-  return out;
+function isEmpty(rec: object): boolean {
+  for (const key in rec) if (Object.hasOwn(rec, key)) return false;
+  return true;
 }
 
-function cloneFog(fog: SceneFogState | null | undefined): SceneFogState | null {
-  if (!fog) return null;
-  return { enabled: fog.enabled, revealed: { ...fog.revealed } };
-}
-
-function pathsEqual(
-  a: Readonly<Record<string, HexPathCell>>,
-  b: Readonly<Record<string, HexPathCell>>,
-): boolean {
+function pathsEqual(a: Readonly<PathRecord>, b: Readonly<PathRecord>): boolean {
+  if (a === b) return true;
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;
@@ -94,23 +93,36 @@ function pathsEqual(
   return true;
 }
 
+function sameTile(a: HexTile, b: HexTile): boolean {
+  return a === b || (
+    a.imagePath === b.imagePath
+    && a.scale === b.scale
+    && (a.span ?? DEFAULT_TILE_SPAN) === (b.span ?? DEFAULT_TILE_SPAN)
+    && (a.faceDown === true) === (b.faceDown === true)
+    && (a.backImagePath ?? '') === (b.backImagePath ?? '')
+  );
+}
+
+function withFace(tile: HexTile, faceDown: boolean): HexTile {
+  if (faceDown) return { ...tile, faceDown: true };
+  const { faceDown: _removed, ...rest } = tile;
+  void _removed;
+  return rest;
+}
+
+/** True for `mapPath` itself and for each of its levels. */
+function belongsToMap(scopeKey: string, mapPath: string): boolean {
+  return scopeKey === mapPath || scopeKey.startsWith(`${mapPath}::`);
+}
+
 function snapshotsEqual(a: ScopeSnapshot, b: ScopeSnapshot): boolean {
-  const aTileKeys = Object.keys(a.tiles);
-  const bTileKeys = Object.keys(b.tiles);
-  if (aTileKeys.length !== bTileKeys.length) return false;
-  for (const k of aTileKeys) {
-    const at = a.tiles[k];
-    const bt = b.tiles[k];
-    if (
-      !at
-      || !bt
-      || at.imagePath !== bt.imagePath
-      || at.scale !== bt.scale
-      || (at.span ?? DEFAULT_TILE_SPAN) !== (bt.span ?? DEFAULT_TILE_SPAN)
-      || (at.faceDown === true) !== (bt.faceDown === true)
-      || (at.backImagePath ?? '') !== (bt.backImagePath ?? '')
-    ) {
-      return false;
+  if (a.tiles !== b.tiles) {
+    const aTileKeys = Object.keys(a.tiles);
+    if (aTileKeys.length !== Object.keys(b.tiles).length) return false;
+    for (const k of aTileKeys) {
+      const at = a.tiles[k];
+      const bt = b.tiles[k];
+      if (!at || !bt || !sameTile(at, bt)) return false;
     }
   }
 
@@ -119,7 +131,9 @@ function snapshotsEqual(a: ScopeSnapshot, b: ScopeSnapshot): boolean {
 
   const af = a.fog;
   const bf = b.fog;
+  if (af === bf) return true;
   if ((af?.enabled ?? false) !== (bf?.enabled ?? false)) return false;
+  if (af?.bareGround !== bf?.bareGround) return false;
   const aRev = Object.keys(af?.revealed ?? {});
   const bRev = Object.keys(bf?.revealed ?? {});
   if (aRev.length !== bRev.length) return false;
@@ -277,7 +291,11 @@ function sanitizePersisted(raw: unknown): PluginPersistedData {
         }
       }
       if (enabled || Object.keys(revealed).length > 0) {
-        base.fog[scopeKey] = { enabled, revealed };
+        base.fog[scopeKey] = {
+          enabled,
+          revealed,
+          ...(typeof f.bareGround === 'boolean' ? { bareGround: f.bareGround } : {}),
+        };
       }
     }
   }
@@ -287,11 +305,25 @@ function sanitizePersisted(raw: unknown): PluginPersistedData {
 
 /**
  * Manages hex tiles & hex fog of war across scenes & levels with unified undo/redo and persistence.
+ *
+ * Tiles and path cells are never changed once stored, only replaced. The records holding them
+ * are shared with snapshots and the undo history, and copied before the first change after
+ * that (`ownTiles`, `ownFog`), so a stroke copies the map once rather than on every cell.
  */
 export class HexTileStore {
   private data: PluginPersistedData;
-  private readonly past: HistoryEntry[] = [];
-  private readonly future: HistoryEntry[] = [];
+  private past: HistoryEntry[] = [];
+  private future: HistoryEntry[] = [];
+  /** Records a snapshot or the history also holds: copy these before changing them. */
+  private readonly shared = new WeakSet<object>();
+  private readonly coverIndexes = new WeakMap<object, CoverIndex>();
+  /** Goes up on every change to a scope, so a view can tell whether it has anything to redraw. */
+  private readonly revisions = new Map<string, number>();
+  private epoch = 0;
+  private preferencesRevision = 0;
+  /** What has changed since the last save: it wins over a `data.json` synced from elsewhere. */
+  private dirtyScopes = new Set<string>();
+  private dirtyPreferences = false;
   private readonly listeners = new Set<() => void>();
   private saveTimer: number | null = null;
 
@@ -359,11 +391,16 @@ export class HexTileStore {
     if (changes.gmFogTranslucent !== undefined) this.data.preferences.gmFogTranslucent = changes.gmFogTranslucent;
     if (changes.revealRing !== undefined) this.data.preferences.revealRing = changes.revealRing;
     if (changes.gmFlipPeek !== undefined) this.data.preferences.gmFlipPeek = changes.gmFlipPeek;
-    this.notifyAndSave();
+    this.preferencesChanged();
   }
 
   getPathMappings(kind: PathKind): Readonly<PathShapeMap> {
     return kind === 'road' ? this.data.preferences.roadMappings : this.data.preferences.riverMappings;
+  }
+
+  /** Changes whenever the preferences or anything saved for `scopeKey` do. */
+  getRevision(scopeKey: string): string {
+    return `${this.epoch}.${this.preferencesRevision}.${this.revisions.get(scopeKey) ?? 0}`;
   }
 
   setPathBinding(kind: PathKind, shapeId: PathShapeId, binding: PathAssetBinding | null): void {
@@ -381,7 +418,7 @@ export class HexTileStore {
     }
     if (kind === 'road') this.data.preferences.roadMappings = next;
     else this.data.preferences.riverMappings = next;
-    this.notifyAndSave();
+    this.preferencesChanged();
   }
 
   clearPathMappings(kind: PathKind, orientation?: GridOrientation): void {
@@ -390,7 +427,7 @@ export class HexTileStore {
     if (!orientation) {
       if (kind === 'road') this.data.preferences.roadMappings = {};
       else this.data.preferences.riverMappings = {};
-      this.notifyAndSave();
+      this.preferencesChanged();
       return;
     }
     const next: PathShapeMap = { ...current };
@@ -404,7 +441,7 @@ export class HexTileStore {
     if (!changed) return;
     if (kind === 'road') this.data.preferences.roadMappings = next;
     else this.data.preferences.riverMappings = next;
-    this.notifyAndSave();
+    this.preferencesChanged();
   }
 
   getPathScaleMode(kind: PathKind): PathScaleMode {
@@ -415,7 +452,7 @@ export class HexTileStore {
     const clean = sanitizePathScaleMode(mode);
     if (kind === 'road') this.data.preferences.roadScaleMode = clean;
     else this.data.preferences.riverScaleMode = clean;
-    this.notifyAndSave();
+    this.preferencesChanged();
   }
 
   getTiles(scopeKey: string): readonly HexTile[] {
@@ -438,13 +475,14 @@ export class HexTileStore {
   ): HexTile | null {
     const rec = this.data.scenes[scopeKey];
     if (!rec) return null;
-    const direct = rec[axialKey(cell)];
-    if (direct) return direct;
-    for (const tile of Object.values(rec)) {
-      if ((tile.span ?? DEFAULT_TILE_SPAN) <= 1) continue;
-      if (tileCoversCell(tile, cell, orientation)) return tile;
-    }
-    return null;
+    const id = this.tileIdAt(rec, axialKey(cell), orientation);
+    return id === null ? null : (rec[id] ?? null);
+  }
+
+  /** `findTileAtCell` for a cell key, when only whether a tile is there matters. */
+  isCellCovered(scopeKey: string, cellKey: string, orientation: GridOrientation): boolean {
+    const rec = this.data.scenes[scopeKey];
+    return rec !== undefined && this.tileIdAt(rec, cellKey, orientation) !== null;
   }
 
   getPaths(scopeKey: string, kind: PathKind): readonly HexPathCell[] {
@@ -468,44 +506,45 @@ export class HexTileStore {
     return this.data.fog[scopeKey]?.revealed ?? {};
   }
 
+  /** True when the fog also covers cells with no tile, up to the edge of the map. */
+  isBareGroundFogged(scopeKey: string): boolean {
+    const fog = this.data.fog[scopeKey];
+    return fog?.enabled === true && fog.bareGround === true;
+  }
+
+  /** Turning the fog on covers the bare ground too, unless this scene has been set not to. */
   setFogEnabled(scopeKey: string, enabled: boolean): void {
     const before = this.snapshot(scopeKey);
-    const current = this.data.fog[scopeKey];
+    const current = before.fog;
     if ((current?.enabled ?? false) === enabled) return;
-    const nextFog: SceneFogState = { enabled, revealed: { ...(current?.revealed ?? {}) } };
-    this.commit(scopeKey, before, { ...before, fog: nextFog });
+    const bareGround = current?.bareGround ?? (enabled ? true : undefined);
+    this.commit(scopeKey, before, {
+      ...before,
+      fog: { enabled, revealed: current?.revealed ?? {}, ...(bareGround !== undefined ? { bareGround } : {}) },
+    });
+  }
+
+  setBareGroundFogged(scopeKey: string, bareGround: boolean): void {
+    const before = this.snapshot(scopeKey);
+    if (!before.fog || (before.fog.bareGround === true) === bareGround) return;
+    this.commit(scopeKey, before, { ...before, fog: { ...before.fog, bareGround } });
   }
 
   revealHexesLive(scopeKey: string, coords: readonly AxialCoord[]): boolean {
-    if (coords.length === 0) return false;
-    const fog = this.ensureFogRecord(scopeKey);
-    let changed = false;
-    for (const c of coords) {
-      const k = axialKey(c);
-      if (!fog.revealed[k]) {
-        fog.revealed[k] = true;
-        changed = true;
-      }
-    }
-    if (!changed) return false;
-    for (const listener of this.listeners) listener();
+    const hidden = coords.map(axialKey).filter((key) => !this.data.fog[scopeKey]?.revealed[key]);
+    if (hidden.length === 0) return false;
+    const fog = this.ownFog(scopeKey);
+    for (const key of hidden) fog.revealed[key] = true;
+    this.changed(scopeKey);
     return true;
   }
 
   hideHexesLive(scopeKey: string, coords: readonly AxialCoord[]): boolean {
-    if (coords.length === 0) return false;
-    const fog = this.data.fog[scopeKey];
-    if (!fog) return false;
-    let changed = false;
-    for (const c of coords) {
-      const k = axialKey(c);
-      if (fog.revealed[k]) {
-        delete fog.revealed[k];
-        changed = true;
-      }
-    }
-    if (!changed) return false;
-    for (const listener of this.listeners) listener();
+    const shown = coords.map(axialKey).filter((key) => this.data.fog[scopeKey]?.revealed[key]);
+    if (shown.length === 0) return false;
+    const fog = this.ownFog(scopeKey);
+    for (const key of shown) delete fog.revealed[key];
+    this.changed(scopeKey);
     return true;
   }
 
@@ -521,17 +560,15 @@ export class HexTileStore {
     this.commit(scopeKey, before, this.snapshot(scopeKey));
   }
 
-  revealAll(scopeKey: string): void {
-    const tiles = this.getTiles(scopeKey);
-    if (tiles.length === 0) return;
-    this.revealHexes(scopeKey, tiles.map((t) => ({ q: t.q, r: t.r })));
+  /** Reveals every tile, and `ground`: the map's cells, when the fog covers those too. */
+  revealAll(scopeKey: string, ground: readonly AxialCoord[] = []): void {
+    this.revealHexes(scopeKey, [...this.getTiles(scopeKey), ...ground]);
   }
 
   hideAll(scopeKey: string): void {
     const before = this.snapshot(scopeKey);
-    const current = this.data.fog[scopeKey];
-    if (!current || Object.keys(current.revealed).length === 0) return;
-    this.commit(scopeKey, before, { ...before, fog: { enabled: current.enabled, revealed: {} } });
+    if (!before.fog || isEmpty(before.fog.revealed)) return;
+    this.commit(scopeKey, before, { ...before, fog: { ...before.fog, revealed: {} } });
   }
 
   canUndo(scopeKey: string): boolean {
@@ -545,69 +582,46 @@ export class HexTileStore {
   /**
    * Applies tile changes immediately without recording an undo step yet (used mid-drag).
    * Any existing tile whose footprint overlaps a new entry is cleanly removed so no
-   * orphaned tiles remain underneath multi-cell placements.
+   * orphaned tiles remain underneath multi-cell placements. Painting a tile over itself
+   * keeps its back and the side it shows, unless the entry says otherwise.
    */
   setTilesLive(
     scopeKey: string,
     entries: readonly HexTileInput[],
     orientation: GridOrientation = 'flat',
   ): boolean {
-    if (entries.length === 0) return false;
-    const next = cloneTiles(this.data.scenes[scopeKey] ?? {});
-    let count = Object.keys(next).length;
     let changed = false;
     for (const entry of entries) {
-      const key = axialKey(entry);
-      const scale = clampScale(entry.scale ?? this.data.preferences.scale);
+      const { q, r, imagePath } = entry;
+      const id = axialKey(entry);
       const span = clampSpan(entry.span ?? DEFAULT_TILE_SPAN);
-      const faceDown = entry.faceDown === true;
-      const backImagePath =
-        typeof entry.backImagePath === 'string' && entry.backImagePath.trim() !== ''
-          ? entry.backImagePath.trim()
-          : undefined;
-      const prev = next[key];
-
-      const overlappingKeys: string[] = [];
-      for (const [otherKey, otherTile] of Object.entries(next)) {
-        if (otherKey === key) continue;
-        if (tilesOverlap({ q: entry.q, r: entry.r, span }, otherTile, orientation)) {
-          overlappingKeys.push(otherKey);
-        }
-      }
-
-      const unchangedSameSlot =
-        prev !== undefined
-        && overlappingKeys.length === 0
-        && prev.imagePath === entry.imagePath
-        && prev.scale === scale
-        && (prev.span ?? DEFAULT_TILE_SPAN) === span
-        && (prev.faceDown === true) === faceDown
-        && (prev.backImagePath ?? '') === (backImagePath ?? '');
-      if (unchangedSameSlot) continue;
-
-      if (!prev && overlappingKeys.length === 0 && count >= MAX_HEX_TILES) continue;
-
-      for (const otherKey of overlappingKeys) {
-        delete next[otherKey];
-        count -= 1;
-      }
-      if (!prev) count += 1;
-      next[key] = {
-        id: key,
-        q: entry.q,
-        r: entry.r,
-        imagePath: entry.imagePath,
-        scale,
+      const rec: TileRecord = this.data.scenes[scopeKey] ?? {};
+      const prev = rec[id];
+      const same = prev?.imagePath === imagePath ? prev : undefined;
+      const faceDown = entry.faceDown ?? same?.faceDown === true;
+      const backImagePath = entry.backImagePath === undefined ? same?.backImagePath : entry.backImagePath.trim();
+      const tile: HexTile = {
+        id,
+        q,
+        r,
+        imagePath,
+        scale: clampScale(entry.scale ?? this.data.preferences.scale),
         ...(span > 1 ? { span } : {}),
         ...(faceDown ? { faceDown: true } : {}),
         ...(backImagePath ? { backImagePath } : {}),
       };
+
+      const replaced = this.tilesUnder(rec, tile, orientation);
+      if (replaced.length === 0) {
+        if (prev ? sameTile(prev, tile) : this.coverIndex(rec, orientation).count >= MAX_HEX_TILES) continue;
+      }
+      const next = this.ownTiles(scopeKey);
+      for (const other of replaced) this.dropTile(next, other);
+      this.putTile(next, tile, orientation);
       changed = true;
     }
-    if (!changed) return false;
-    this.applyTiles(scopeKey, next);
-    for (const listener of this.listeners) listener();
-    return true;
+    if (changed) this.changed(scopeKey);
+    return changed;
   }
 
   /** Sets `faceDown` on tiles covering `coords` immediately (used mid-drag). */
@@ -617,30 +631,8 @@ export class HexTileStore {
     faceDown: boolean,
     orientation: GridOrientation = 'flat',
   ): boolean {
-    if (coords.length === 0) return false;
-    const current = this.data.scenes[scopeKey];
-    if (!current) return false;
-    const next = cloneTiles(current);
-    let changed = false;
-    const seen = new Set<string>();
-    for (const coord of coords) {
-      const hit = this.findTileInRecord(next, coord, orientation);
-      if (!hit || seen.has(hit.id)) continue;
-      seen.add(hit.id);
-      if ((hit.faceDown === true) === faceDown) continue;
-      if (faceDown) {
-        next[hit.id] = { ...hit, faceDown: true };
-      } else {
-        const { faceDown: _removed, ...rest } = hit;
-        void _removed;
-        next[hit.id] = rest;
-      }
-      changed = true;
-    }
-    if (!changed) return false;
-    this.applyTiles(scopeKey, next);
-    for (const listener of this.listeners) listener();
-    return true;
+    const turned = this.tilesAt(scopeKey, coords, orientation).filter((t) => (t.faceDown === true) !== faceDown);
+    return this.replaceTiles(scopeKey, turned.map((tile) => withFace(tile, faceDown)), orientation);
   }
 
   /** Sets `faceDown` on tiles covering `coords` as one undo step. */
@@ -661,29 +653,8 @@ export class HexTileStore {
     coords: readonly AxialCoord[],
     orientation: GridOrientation = 'flat',
   ): boolean {
-    if (coords.length === 0) return false;
-    const current = this.data.scenes[scopeKey];
-    if (!current) return false;
-    const next = cloneTiles(current);
-    let changed = false;
-    const seen = new Set<string>();
-    for (const coord of coords) {
-      const hit = this.findTileInRecord(next, coord, orientation);
-      if (!hit || seen.has(hit.id)) continue;
-      seen.add(hit.id);
-      if (hit.faceDown === true) {
-        const { faceDown: _removed, ...rest } = hit;
-        void _removed;
-        next[hit.id] = rest;
-      } else {
-        next[hit.id] = { ...hit, faceDown: true };
-      }
-      changed = true;
-    }
-    if (!changed) return false;
-    this.applyTiles(scopeKey, next);
-    for (const listener of this.listeners) listener();
-    return true;
+    const turned = this.tilesAt(scopeKey, coords, orientation).map((t) => withFace(t, t.faceDown !== true));
+    return this.replaceTiles(scopeKey, turned, orientation);
   }
 
   /** Toggles `faceDown` on each unique tile covering `coords` as one undo step. */
@@ -699,25 +670,7 @@ export class HexTileStore {
 
   /** Flips every placed tile in `scopeKey` face-down or face-up in a single undo step. */
   flipAllTiles(scopeKey: string, faceDown: boolean): void {
-    const before = this.snapshot(scopeKey);
-    const keys = Object.keys(before.tiles);
-    if (keys.length === 0) return;
-    const nextTiles = cloneTiles(before.tiles);
-    let changed = false;
-    for (const key of keys) {
-      const tile = nextTiles[key]!;
-      if ((tile.faceDown === true) === faceDown) continue;
-      if (faceDown) {
-        nextTiles[key] = { ...tile, faceDown: true };
-      } else {
-        const { faceDown: _removed, ...rest } = tile;
-        void _removed;
-        nextTiles[key] = rest;
-      }
-      changed = true;
-    }
-    if (!changed) return;
-    this.commit(scopeKey, before, { ...before, tiles: nextTiles });
+    this.changeEveryTile(scopeKey, (tile) => ((tile.faceDown === true) === faceDown ? tile : withFace(tile, faceDown)));
   }
 
   /** Connects two adjacent cells on the road or river layer immediately (used mid-drag). */
@@ -732,7 +685,7 @@ export class HexTileStore {
     if (dir === null) return false;
     const opp = oppositeDirection(dir, orientation);
     const scopes = this.pathScopes(kind);
-    const next = clonePaths(scopes[scopeKey] ?? {});
+    const next: PathRecord = { ...scopes[scopeKey] };
     const fromKey = axialKey(from);
     const toKey = axialKey(to);
     const fromBit = 1 << dir;
@@ -757,7 +710,7 @@ export class HexTileStore {
     }
     if (!changed) return false;
     this.applyPaths(scopeKey, kind, next);
-    for (const listener of this.listeners) listener();
+    this.changed(scopeKey);
     return true;
   }
 
@@ -783,7 +736,7 @@ export class HexTileStore {
     const nextVariant = (prev.variant + 1) % variantCount;
     if (nextVariant === prev.variant) return false;
     const before = this.snapshot(scopeKey);
-    const next = clonePaths(this.pathScopes(kind)[scopeKey] ?? {});
+    const next: PathRecord = { ...this.pathScopes(kind)[scopeKey] };
     next[key] = { ...prev, variant: nextVariant };
     const after: ScopeSnapshot = kind === 'road'
       ? { ...before, roads: next }
@@ -799,9 +752,8 @@ export class HexTileStore {
     coords: readonly AxialCoord[],
     orientation: GridOrientation = 'flat',
   ): boolean {
-    const changed = this.removePathsInternal(scopeKey, kind, coords, orientation);
-    if (!changed) return false;
-    for (const listener of this.listeners) listener();
+    if (!this.removePathsInternal(scopeKey, kind, coords, orientation)) return false;
+    this.changed(scopeKey);
     return true;
   }
 
@@ -835,21 +787,16 @@ export class HexTileStore {
     coords: readonly AxialCoord[],
     orientation: GridOrientation = 'flat',
   ): boolean {
-    if (coords.length === 0) return false;
-    const next = cloneTiles(this.data.scenes[scopeKey] ?? {});
-    let changed = false;
-    for (const coord of coords) {
-      const hit = this.findTileInRecord(next, coord, orientation);
-      if (hit) {
-        delete next[hit.id];
-        changed = true;
-      }
+    const erased = this.tilesAt(scopeKey, coords, orientation);
+    if (erased.length > 0) {
+      const next = this.ownTiles(scopeKey);
+      for (const tile of erased) this.dropTile(next, tile);
+      this.tidyTiles(scopeKey);
     }
-    if (changed) this.applyTiles(scopeKey, next);
     const roadsChanged = this.removePathsInternal(scopeKey, 'road', coords, orientation);
     const riversChanged = this.removePathsInternal(scopeKey, 'river', coords, orientation);
-    if (!changed && !roadsChanged && !riversChanged) return false;
-    for (const listener of this.listeners) listener();
+    if (erased.length === 0 && !roadsChanged && !riversChanged) return false;
+    this.changed(scopeKey);
     return true;
   }
 
@@ -862,12 +809,9 @@ export class HexTileStore {
 
   /** Snapshot of the current scope's tiles, roads, rivers & fog (for `commitStroke`). */
   snapshot(scopeKey: string): ScopeSnapshot {
-    return {
-      tiles: cloneTiles(this.data.scenes[scopeKey] ?? {}),
-      roads: clonePaths(this.data.roads[scopeKey] ?? {}),
-      rivers: clonePaths(this.data.rivers[scopeKey] ?? {}),
-      fog: cloneFog(this.data.fog[scopeKey]),
-    };
+    const snap = this.peek(scopeKey);
+    this.share(snap);
+    return snap;
   }
 
   setTiles(
@@ -899,7 +843,7 @@ export class HexTileStore {
     ) {
       return;
     }
-    this.commit(scopeKey, before, { tiles: {}, roads: {}, rivers: {}, fog: before.fog });
+    this.commit(scopeKey, before, { ...before, tiles: {}, roads: {}, rivers: {} });
   }
 
   /**
@@ -920,26 +864,25 @@ export class HexTileStore {
     if (!tile) return false;
     const span = clampSpan(to.span);
     const toKey = axialKey(to);
-    const next: Record<string, HexTile> = {};
-    for (const [key, other] of Object.entries(base.tiles)) {
-      if (key === fromKey || tilesOverlap({ q: to.q, r: to.r, span }, other, orientation)) continue;
-      next[key] = other;
-    }
+    const next = this.copyTiles(base.tiles);
+    this.dropTile(next, tile);
     const { span: _span, ...rest } = tile;
     void _span;
-    next[toKey] = { ...rest, id: toKey, q: to.q, r: to.r, ...(span > 1 ? { span } : {}) };
-    this.applyTiles(scopeKey, next);
+    const moved: HexTile = { ...rest, id: toKey, q: to.q, r: to.r, ...(span > 1 ? { span } : {}) };
+    for (const other of this.tilesUnder(next, moved, orientation)) this.dropTile(next, other);
+    this.putTile(next, moved, orientation);
+    this.data.scenes[scopeKey] = next;
 
-    // Fog is stored by anchor cell, so it has to follow the tile.
-    const fog = cloneFog(base.fog);
-    if (fog) {
-      const revealed = fog.revealed[fromKey] === true;
-      if (toKey !== fromKey) delete fog.revealed[fromKey];
-      if (revealed) fog.revealed[toKey] = true;
-      else delete fog.revealed[toKey];
-      this.data.fog[scopeKey] = fog;
+    // Fog is stored by anchor cell, so it has to follow the tile. Ground it uncovered stays uncovered.
+    if (base.fog) {
+      const revealed = { ...base.fog.revealed };
+      const wasRevealed = revealed[fromKey] === true;
+      if (toKey !== fromKey && base.fog.bareGround !== true) delete revealed[fromKey];
+      if (wasRevealed) revealed[toKey] = true;
+      else delete revealed[toKey];
+      this.data.fog[scopeKey] = { ...base.fog, revealed };
     }
-    for (const listener of this.listeners) listener();
+    this.changed(scopeKey);
     return true;
   }
 
@@ -966,15 +909,9 @@ export class HexTileStore {
       ...(changes.scale !== undefined ? { scale: clampScale(changes.scale) } : {}),
       ...(back ? { backImagePath: back } : {}),
     };
-    if (
-      updated.imagePath === tile.imagePath
-      && updated.scale === tile.scale
-      && (updated.backImagePath ?? '') === (currentBack ?? '')
-    ) {
-      return false;
-    }
-    this.applyTiles(scopeKey, { ...this.data.scenes[scopeKey], [key]: updated });
-    for (const listener of this.listeners) listener();
+    if (sameTile(updated, tile)) return false;
+    this.ownTiles(scopeKey)[key] = updated;
+    this.changed(scopeKey);
     return true;
   }
 
@@ -997,18 +934,18 @@ export class HexTileStore {
     const before = this.snapshot(scopeKey);
     const key = axialKey(anchor);
     if (!before.tiles[key]) return;
-    let revealed: Record<string, true>;
     if (before.fog?.enabled) {
-      revealed = { ...before.fog.revealed };
+      const revealed = { ...before.fog.revealed };
       if (revealed[key]) delete revealed[key];
       else revealed[key] = true;
-    } else {
-      revealed = {};
-      for (const other of Object.keys(before.tiles)) {
-        if (other !== key) revealed[other] = true;
-      }
+      this.commit(scopeKey, before, { ...before, fog: { ...before.fog, revealed } });
+      return;
     }
-    this.commit(scopeKey, before, { ...before, fog: { enabled: true, revealed } });
+    const revealed: Record<string, true> = {};
+    for (const other of Object.keys(before.tiles)) {
+      if (other !== key) revealed[other] = true;
+    }
+    this.commit(scopeKey, before, { ...before, fog: { enabled: true, revealed, bareGround: false } });
   }
 
   /** Puts a single-cell tile on each of `coords` that no tile covers yet. Returns how many. */
@@ -1019,44 +956,83 @@ export class HexTileStore {
     orientation: GridOrientation = 'flat',
   ): number {
     const before = this.snapshot(scopeKey);
-    const covered = new Set<string>();
-    for (const tile of Object.values(before.tiles)) {
-      for (const cell of tileFootprintCells(tile, tile.span ?? DEFAULT_TILE_SPAN, orientation)) {
-        covered.add(axialKey(cell));
-      }
-    }
-    const next = { ...before.tiles };
-    let room = MAX_HEX_TILES - Object.keys(next).length;
+    const next = this.copyTiles(before.tiles);
+    const index = this.coverIndex(next, orientation);
     let added = 0;
     for (const { q, r } of coords) {
-      const key = axialKey({ q, r });
-      if (room <= 0) break;
-      if (covered.has(key)) continue;
-      covered.add(key);
-      next[key] = { id: key, q, r, imagePath: art.imagePath, scale: clampScale(art.scale) };
-      room -= 1;
+      if (index.count >= MAX_HEX_TILES) break;
+      const id = axialKey({ q, r });
+      if (this.tileIdAt(next, id, orientation) !== null) continue;
+      this.putTile(next, { id, q, r, imagePath: art.imagePath, scale: clampScale(art.scale) }, orientation);
       added += 1;
     }
     if (added > 0) this.commit(scopeKey, before, { ...before, tiles: next });
     return added;
   }
 
-  setAllScale(scopeKey: string, scale: number): void {
-    const clamped = clampScale(scale);
-    const before = this.snapshot(scopeKey);
-    const keys = Object.keys(before.tiles);
-    if (keys.length === 0) return;
-    const nextTiles = cloneTiles(before.tiles);
-    let changed = false;
-    for (const key of keys) {
-      const tile = nextTiles[key]!;
-      if (tile.scale !== clamped) {
-        nextTiles[key] = { ...tile, scale: clamped };
-        changed = true;
+  /**
+   * Fills the gap around an empty cell with a tile, as far as the tiles around it and
+   * `isInside` (the edge of the map) let it spread. Returns how many it placed.
+   */
+  fillGap(
+    scopeKey: string,
+    cell: AxialCoord,
+    isInside: (cell: AxialCoord) => boolean,
+    art: { readonly imagePath: string; readonly scale: number },
+    orientation: GridOrientation = 'flat',
+  ): number {
+    const rec = this.data.scenes[scopeKey] ?? {};
+    const isGap = (c: AxialCoord): boolean => this.tileIdAt(rec, axialKey(c), orientation) === null && isInside(c);
+    if (!isGap(cell)) return 0;
+    const gap: AxialCoord[] = [{ q: cell.q, r: cell.r }];
+    const seen = new Set<string>([axialKey(cell)]);
+    // `gap` grows as it is walked, outwards from the cell that was clicked.
+    for (let i = 0; i < gap.length && gap.length < MAX_HEX_TILES; i++) {
+      for (const next of hexNeighbors(gap[i]!, orientation)) {
+        const key = axialKey(next);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (isGap(next)) gap.push(next);
       }
     }
-    if (!changed) return;
-    this.commit(scopeKey, before, { ...before, tiles: nextTiles });
+    return this.fillEmptyCells(scopeKey, gap, art, orientation);
+  }
+
+  /**
+   * Swaps the art of the tile on `cell`, and of the tiles with the same art that touch it or
+   * each other, for `imagePath`. Tiles with that art elsewhere on the map are left alone.
+   * Only the front changes: size, back, side and fog stay. Returns how many it swapped.
+   */
+  replacePatch(
+    scopeKey: string,
+    cell: AxialCoord,
+    imagePath: string,
+    orientation: GridOrientation = 'flat',
+  ): number {
+    const start = this.findTileAtCell(scopeKey, cell, orientation);
+    if (!start || start.imagePath === imagePath) return 0;
+    const patch = [start];
+    const seen = new Set<string>([start.id]);
+    // `patch` grows as it is walked, until no tile in it touches another of the same art.
+    for (let i = 0; i < patch.length; i++) {
+      const tile = patch[i]!;
+      const around = tileFootprintCells(tile, tile.span ?? DEFAULT_TILE_SPAN, orientation)
+        .flatMap((c) => hexNeighbors(c, orientation));
+      for (const other of this.tilesAt(scopeKey, around, orientation)) {
+        if (seen.has(other.id) || other.imagePath !== start.imagePath) continue;
+        seen.add(other.id);
+        patch.push(other);
+      }
+    }
+    const before = this.snapshot(scopeKey);
+    this.replaceTiles(scopeKey, patch.map((tile) => ({ ...tile, imagePath })), orientation);
+    this.commit(scopeKey, before, this.snapshot(scopeKey));
+    return patch.length;
+  }
+
+  setAllScale(scopeKey: string, scale: number): void {
+    const clamped = clampScale(scale);
+    this.changeEveryTile(scopeKey, (tile) => (tile.scale === clamped ? tile : { ...tile, scale: clamped }));
   }
 
   /**
@@ -1064,57 +1040,143 @@ export class HexTileStore {
    * placed tile, or only on the tiles whose front is `frontPath`.
    */
   setAllBackImage(scopeKey: string, backImagePath: string | null, frontPath?: string): void {
-    const clean = backImagePath && backImagePath.trim() !== '' ? backImagePath.trim() : undefined;
-    const before = this.snapshot(scopeKey);
-    const keys = Object.keys(before.tiles);
-    if (keys.length === 0) return;
-    const nextTiles = cloneTiles(before.tiles);
-    let changed = false;
-    for (const key of keys) {
-      const tile = nextTiles[key]!;
-      if (frontPath !== undefined && tile.imagePath !== frontPath) continue;
-      if (tile.backImagePath === clean) continue;
-      if (clean !== undefined) {
-        nextTiles[key] = { ...tile, backImagePath: clean };
-      } else {
-        const { backImagePath: _removed, ...rest } = tile;
-        void _removed;
-        nextTiles[key] = rest;
-      }
-      changed = true;
-    }
-    if (!changed) return;
-    this.commit(scopeKey, before, { ...before, tiles: nextTiles });
+    const clean = backImagePath?.trim() ? backImagePath.trim() : undefined;
+    this.changeEveryTile(scopeKey, (tile) => {
+      if (frontPath !== undefined && tile.imagePath !== frontPath) return tile;
+      if (tile.backImagePath === clean) return tile;
+      const { backImagePath: _removed, ...rest } = tile;
+      void _removed;
+      return clean === undefined ? rest : { ...rest, backImagePath: clean };
+    });
   }
 
-  /** Renames persisted scene scope keys when an `.atlasmap` file is renamed in the vault. */
+  // ---- Scenes and images that move
+
+  /**
+   * Follows an `.atlasmap` file that was renamed in the vault, undo history included. What a
+   * deleted scene of the new name left behind makes way for the renamed scene's own tiles.
+   */
   renameScene(oldPath: string, newPath: string): void {
-    let changed = false;
-    const remap = <T>(record: Record<string, T>): Record<string, T> => {
-      const out: Record<string, T> = {};
-      for (const [key, val] of Object.entries(record)) {
-        if (key === oldPath) {
-          out[newPath] = val;
-          changed = true;
-        } else if (key.startsWith(`${oldPath}::`)) {
-          out[`${newPath}${key.slice(oldPath.length)}`] = val;
-          changed = true;
-        } else {
-          out[key] = val;
-        }
+    this.moveScopes(
+      (key) => (belongsToMap(key, oldPath) ? `${newPath}${key.slice(oldPath.length)}` : key),
+      (key) => belongsToMap(key, newPath),
+    );
+  }
+
+  /** Follows every scene in a folder that was renamed or moved. */
+  renameSceneFolder(oldFolder: string, newFolder: string): void {
+    const { scenes, roads, rivers, fog } = this.data;
+    const inside = `${oldFolder}/`;
+    const maps = new Set<string>();
+    for (const key of [scenes, roads, rivers, fog].flatMap((part) => Object.keys(part))) {
+      if (key.startsWith(inside)) maps.add(key.split('::')[0]!);
+    }
+    for (const map of maps) this.renameScene(map, `${newFolder}/${map.slice(inside.length)}`);
+  }
+
+  /**
+   * A scene without levels is saved under its path alone. Once Atlas VTT gives it levels, what
+   * was there is its first level's: without this, adding a level would hide every tile.
+   */
+  adoptFirstLevel(mapPath: string, firstLevelId: string): boolean {
+    const levelKey = sceneLevelKey(mapPath, firstLevelId);
+    if (!this.hasScope(mapPath) || this.hasScope(levelKey)) return false;
+    return this.moveScopes((key) => (key === mapPath ? levelKey : key), (key) => key === levelKey);
+  }
+
+  /** Follows images and folders that were renamed in the vault, in the undo history too. */
+  renameAssets(renameImage: (path: string) => string, renameFolder: (path: string) => string): boolean {
+    const done = new Map<object, TileRecord>();
+    const follow = (rec: TileRecord): TileRecord => {
+      const known = done.get(rec);
+      if (known) return known;
+      let next = rec;
+      for (const [id, tile] of Object.entries(rec)) {
+        const imagePath = renameImage(tile.imagePath);
+        const backImagePath = tile.backImagePath === undefined ? undefined : renameImage(tile.backImagePath);
+        if (imagePath === tile.imagePath && backImagePath === tile.backImagePath) continue;
+        if (next === rec) next = { ...rec };
+        next[id] = { ...tile, imagePath, ...(backImagePath ? { backImagePath } : {}) };
       }
-      return out;
+      if (next !== rec && this.shared.has(rec)) this.shared.add(next);
+      done.set(rec, next);
+      return next;
     };
-    const nextScenes: ScenesTileRecord = remap(this.data.scenes);
-    const nextRoads: ScenesPathRecord = remap(this.data.roads);
-    const nextRivers: ScenesPathRecord = remap(this.data.rivers);
-    const nextFog = remap(this.data.fog);
-    if (!changed) return;
-    this.data.scenes = nextScenes;
-    this.data.roads = nextRoads;
-    this.data.rivers = nextRivers;
-    this.data.fog = nextFog;
-    this.notifyAndSave();
+
+    let changed = false;
+    for (const [scopeKey, rec] of Object.entries(this.data.scenes)) {
+      const next = follow(rec);
+      if (next === rec) continue;
+      this.data.scenes[scopeKey] = next;
+      this.touch(scopeKey);
+      changed = true;
+    }
+    const followEntry = (entry: HistoryEntry): HistoryEntry => ({
+      ...entry,
+      before: { ...entry.before, tiles: follow(entry.before.tiles) },
+      after: { ...entry.after, tiles: follow(entry.after.tiles) },
+    });
+    this.past = this.past.map(followEntry);
+    this.future = this.future.map(followEntry);
+
+    const prefs = this.data.preferences;
+    for (const key of ['roadMappings', 'riverMappings'] as const) {
+      for (const [shapeId, binding] of Object.entries(prefs[key])) {
+        const imagePath = renameImage(binding.imagePath);
+        if (imagePath === binding.imagePath) continue;
+        prefs[key] = { ...prefs[key], [shapeId]: { ...binding, imagePath } };
+        this.dirtyPreferences = true;
+        changed = true;
+      }
+    }
+    for (const key of ['folder', 'fogFolder', 'roadFolder', 'riverFolder'] as const) {
+      const folder = renameFolder(prefs[key]);
+      if (folder === prefs[key]) continue;
+      prefs[key] = folder;
+      this.dirtyPreferences = true;
+      changed = true;
+    }
+    if (changed) {
+      this.epoch += 1;
+      this.notifyAndSave();
+    }
+    return changed;
+  }
+
+  /**
+   * Takes over a `data.json` that something other than this window wrote, such as a sync
+   * service. Whatever changed here since the last save stays. Undo steps of a scene that came
+   * in different are dropped, as undoing one would put the old map back over the new.
+   */
+  replaceData(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const next = sanitizePersisted(raw);
+    for (const scopeKey of this.dirtyScopes) {
+      for (const part of ['scenes', 'roads', 'rivers', 'fog'] as const) {
+        const mine = this.data[part][scopeKey];
+        if (mine) (next[part] as Record<string, typeof mine>)[scopeKey] = mine;
+        else delete next[part][scopeKey];
+      }
+    }
+    if (this.dirtyPreferences) next.preferences = this.data.preferences;
+
+    const old = this.data;
+    const differs = new Map<string, boolean>();
+    const isSame = ({ scopeKey }: HistoryEntry): boolean => {
+      let changed = differs.get(scopeKey);
+      if (changed === undefined) {
+        changed = !snapshotsEqual(this.peek(scopeKey, old), this.peek(scopeKey, next));
+        differs.set(scopeKey, changed);
+      }
+      return !changed;
+    };
+    this.past = this.past.filter(isSame);
+    this.future = this.future.filter(isSame);
+    this.data = next;
+    this.epoch += 1;
+    if (this.dirtyScopes.size > 0 || this.dirtyPreferences) this.notifyAndSave();
+    else this.emit();
+    return true;
   }
 
   undo(scopeKey: string): boolean {
@@ -1124,6 +1186,7 @@ export class HexTileStore {
       if (!entry) return false;
       this.applySnapshot(scopeKey, entry.before);
       this.future.push(entry);
+      this.touch(scopeKey);
       this.notifyAndSave();
       return true;
     }
@@ -1137,32 +1200,211 @@ export class HexTileStore {
       if (!entry) return false;
       this.applySnapshot(scopeKey, entry.after);
       this.past.push(entry);
+      this.touch(scopeKey);
       this.notifyAndSave();
       return true;
     }
     return false;
   }
 
+  /** Saves now whatever is waiting to be saved. */
   flushSave(): void {
     if (this.saveTimer !== null) {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    void this.persist(this.data);
+    if (this.dirtyScopes.size > 0 || this.dirtyPreferences) this.save();
   }
 
-  private findTileInRecord(
-    rec: Readonly<Record<string, HexTile>>,
-    cell: AxialCoord,
-    orientation: GridOrientation,
-  ): HexTile | null {
-    const direct = rec[axialKey(cell)];
-    if (direct) return direct;
+  // ---- Tile records
+
+  private coverIndex(rec: Readonly<TileRecord>, orientation: GridOrientation): CoverIndex {
+    const known = this.coverIndexes.get(rec);
+    if (known?.orientation === orientation) return known;
+    const index: CoverIndex = { orientation, cells: new Map(), count: 0, overlapping: false };
     for (const tile of Object.values(rec)) {
-      if ((tile.span ?? DEFAULT_TILE_SPAN) <= 1) continue;
-      if (tileCoversCell(tile, cell, orientation)) return tile;
+      index.count += 1;
+      this.cover(index, tile);
     }
-    return null;
+    this.coverIndexes.set(rec, index);
+    return index;
+  }
+
+  private cover(index: CoverIndex, tile: HexTile): void {
+    const span = tile.span ?? DEFAULT_TILE_SPAN;
+    if (span <= 1) return;
+    for (const cell of tileFootprintCells(tile, span, index.orientation)) {
+      const key = axialKey(cell);
+      if (index.cells.has(key)) index.overlapping = true;
+      else index.cells.set(key, tile.id);
+    }
+  }
+
+  private tileIdAt(rec: Readonly<TileRecord>, cellKey: string, orientation: GridOrientation): string | null {
+    if (rec[cellKey]) return cellKey;
+    return this.coverIndex(rec, orientation).cells.get(cellKey) ?? null;
+  }
+
+  /** Each tile over any of `coords`, once. */
+  private tilesAt(scopeKey: string, coords: readonly AxialCoord[], orientation: GridOrientation): HexTile[] {
+    const rec = this.data.scenes[scopeKey];
+    if (!rec) return [];
+    const found = new Map<string, HexTile>();
+    for (const coord of coords) {
+      const id = this.tileIdAt(rec, axialKey(coord), orientation);
+      const tile = id === null ? undefined : rec[id];
+      if (tile) found.set(tile.id, tile);
+    }
+    return [...found.values()];
+  }
+
+  /** The other tiles that `tile`'s footprint would cover. */
+  private tilesUnder(rec: Readonly<TileRecord>, tile: HexTile, orientation: GridOrientation): HexTile[] {
+    const found = new Map<string, HexTile>();
+    const { cells } = this.coverIndex(rec, orientation);
+    for (const cell of tileFootprintCells(tile, tile.span ?? DEFAULT_TILE_SPAN, orientation)) {
+      const key = axialKey(cell);
+      for (const id of [key, cells.get(key)]) {
+        const other = id === undefined || id === tile.id ? undefined : rec[id];
+        if (other) found.set(other.id, other);
+      }
+    }
+    return [...found.values()];
+  }
+
+  private copyTiles(rec: Readonly<TileRecord>): TileRecord {
+    const copy = { ...rec };
+    const index = this.coverIndexes.get(rec);
+    if (index) this.coverIndexes.set(copy, { ...index, cells: new Map(index.cells) });
+    return copy;
+  }
+
+  /** The scope's tile record, safe to change in place. */
+  private ownTiles(scopeKey: string): TileRecord {
+    const current = this.data.scenes[scopeKey] ?? {};
+    const own = this.shared.has(current) ? this.copyTiles(current) : current;
+    this.data.scenes[scopeKey] = own;
+    return own;
+  }
+
+  private ownFog(scopeKey: string): SceneFogState {
+    const current = this.data.fog[scopeKey] ?? { enabled: false, revealed: {} };
+    const own = this.shared.has(current) ? { ...current, revealed: { ...current.revealed } } : current;
+    this.data.fog[scopeKey] = own;
+    return own;
+  }
+
+  /** Puts `tile` in a record this store owns, in place of any tile with its anchor. */
+  private putTile(rec: TileRecord, tile: HexTile, orientation: GridOrientation): void {
+    const prev = rec[tile.id];
+    if (prev && (prev.span ?? DEFAULT_TILE_SPAN) > 1) this.dropTile(rec, prev);
+    const index = this.coverIndex(rec, orientation);
+    if (!rec[tile.id]) index.count += 1;
+    rec[tile.id] = tile;
+    this.cover(index, tile);
+  }
+
+  private dropTile(rec: TileRecord, tile: HexTile): void {
+    if (!rec[tile.id]) return;
+    delete rec[tile.id];
+    const index = this.coverIndexes.get(rec);
+    if (!index) return;
+    index.count -= 1;
+    const span = tile.span ?? DEFAULT_TILE_SPAN;
+    if (span <= 1) return;
+    if (index.overlapping) {
+      this.coverIndexes.delete(rec);
+      return;
+    }
+    for (const cell of tileFootprintCells(tile, span, index.orientation)) index.cells.delete(axialKey(cell));
+  }
+
+  /** Swaps tiles for versions of themselves on the same cells. */
+  private replaceTiles(scopeKey: string, tiles: readonly HexTile[], orientation: GridOrientation): boolean {
+    if (tiles.length === 0) return false;
+    // Same cells, so the cover index still holds.
+    this.coverIndex(this.data.scenes[scopeKey] ?? {}, orientation);
+    const next = this.ownTiles(scopeKey);
+    for (const tile of tiles) next[tile.id] = tile;
+    this.changed(scopeKey);
+    return true;
+  }
+
+  /** Changes tiles where they are, as one undo step. `change` returns the tile itself to leave it. */
+  private changeEveryTile(scopeKey: string, change: (tile: HexTile) => HexTile): void {
+    const before = this.snapshot(scopeKey);
+    const next = this.copyTiles(before.tiles);
+    let changed = false;
+    for (const [id, tile] of Object.entries(before.tiles)) {
+      const updated = change(tile);
+      if (updated === tile) continue;
+      next[id] = updated;
+      changed = true;
+    }
+    if (changed) this.commit(scopeKey, before, { ...before, tiles: next });
+  }
+
+  private tidyTiles(scopeKey: string): void {
+    if (isEmpty(this.data.scenes[scopeKey] ?? {})) delete this.data.scenes[scopeKey];
+  }
+
+  // ---- Scopes
+
+  private hasScope(scopeKey: string): boolean {
+    const { scenes, roads, rivers, fog } = this.data;
+    return [scenes, roads, rivers, fog].some((part) => scopeKey in part);
+  }
+
+  /** Renames scope keys everywhere, dropping what `isInTheWay` says a renamed one replaces. */
+  private moveScopes(rename: (key: string) => string, isInTheWay: (key: string) => boolean): boolean {
+    const { data } = this;
+    const keys = new Set([data.scenes, data.roads, data.rivers, data.fog].flatMap((part) => Object.keys(part)));
+    const moving = [...keys].filter((key) => rename(key) !== key);
+    if (moving.length === 0) return false;
+
+    const remap = <T>(part: Readonly<Record<string, T>>): Record<string, T> => {
+      const out: Record<string, T> = {};
+      for (const [key, value] of Object.entries(part)) {
+        const next = rename(key);
+        if (next !== key || !isInTheWay(key)) out[next] = value;
+      }
+      return out;
+    };
+    data.scenes = remap(data.scenes);
+    data.roads = remap(data.roads);
+    data.rivers = remap(data.rivers);
+    data.fog = remap(data.fog);
+
+    const follow = (entries: readonly HistoryEntry[]): HistoryEntry[] => entries
+      .filter(({ scopeKey }) => rename(scopeKey) !== scopeKey || !isInTheWay(scopeKey))
+      .map((entry) => ({ ...entry, scopeKey: rename(entry.scopeKey) }));
+    this.past = follow(this.past);
+    this.future = follow(this.future);
+
+    for (const key of [...keys].filter(isInTheWay)) this.dirtyScopes.add(key);
+    for (const key of moving) {
+      this.dirtyScopes.add(key);
+      this.dirtyScopes.add(rename(key));
+    }
+    this.epoch += 1;
+    this.notifyAndSave();
+    return true;
+  }
+
+  /** The scope as it is now, without holding on to it. */
+  private peek(scopeKey: string, data: Readonly<PluginPersistedData> = this.data): ScopeSnapshot {
+    return {
+      tiles: data.scenes[scopeKey] ?? {},
+      roads: data.roads[scopeKey] ?? {},
+      rivers: data.rivers[scopeKey] ?? {},
+      fog: data.fog[scopeKey] ?? null,
+    };
+  }
+
+  /** Path records are always replaced whole, so only tiles and fog need marking. */
+  private share(snap: ScopeSnapshot): void {
+    this.shared.add(snap.tiles);
+    if (snap.fog) this.shared.add(snap.fog);
   }
 
   private pathScopes(kind: PathKind): ScenesPathRecord {
@@ -1178,7 +1420,7 @@ export class HexTileStore {
     if (coords.length === 0) return false;
     const current = this.pathScopes(kind)[scopeKey];
     if (!current) return false;
-    const next = clonePaths(current);
+    const next: PathRecord = { ...current };
     const deltas = edgeDeltas(orientation);
     let changed = false;
 
@@ -1211,17 +1453,9 @@ export class HexTileStore {
     return true;
   }
 
-  private ensureFogRecord(scopeKey: string): SceneFogState {
-    let fog = this.data.fog[scopeKey];
-    if (!fog) {
-      fog = { enabled: false, revealed: {} };
-      this.data.fog[scopeKey] = fog;
-    }
-    return fog;
-  }
-
   private commit(scopeKey: string, before: ScopeSnapshot, after: ScopeSnapshot): void {
     this.applySnapshot(scopeKey, after);
+    this.touch(scopeKey);
     this.past.push({ scopeKey, before, after });
     if (this.past.length > MAX_HISTORY) this.past.shift();
     for (let i = this.future.length - 1; i >= 0; i--) {
@@ -1231,39 +1465,67 @@ export class HexTileStore {
   }
 
   private applySnapshot(scopeKey: string, snap: ScopeSnapshot): void {
-    this.applyTiles(scopeKey, snap.tiles);
+    this.share(snap);
+    if (isEmpty(snap.tiles)) delete this.data.scenes[scopeKey];
+    else this.data.scenes[scopeKey] = snap.tiles;
     this.applyPaths(scopeKey, 'road', snap.roads);
     this.applyPaths(scopeKey, 'river', snap.rivers);
-    if (!snap.fog || (!snap.fog.enabled && Object.keys(snap.fog.revealed).length === 0)) {
-      delete this.data.fog[scopeKey];
-    } else {
-      this.data.fog[scopeKey] = cloneFog(snap.fog)!;
-    }
+    if (!snap.fog || (!snap.fog.enabled && isEmpty(snap.fog.revealed))) delete this.data.fog[scopeKey];
+    else this.data.fog[scopeKey] = snap.fog;
   }
 
-  private applyTiles(scopeKey: string, next: Record<string, HexTile>): void {
-    if (Object.keys(next).length === 0) {
-      delete this.data.scenes[scopeKey];
-    } else {
-      this.data.scenes[scopeKey] = cloneTiles(next);
-    }
-  }
-
-  private applyPaths(scopeKey: string, kind: PathKind, next: Record<string, HexPathCell>): void {
+  private applyPaths(scopeKey: string, kind: PathKind, next: PathRecord): void {
     const scopes = this.pathScopes(kind);
-    if (Object.keys(next).length === 0) {
-      delete scopes[scopeKey];
-    } else {
-      scopes[scopeKey] = clonePaths(next);
-    }
+    if (isEmpty(next)) delete scopes[scopeKey];
+    else scopes[scopeKey] = next;
+  }
+
+  // ---- Telling others, and saving
+
+  private touch(scopeKey: string): void {
+    this.revisions.set(scopeKey, (this.revisions.get(scopeKey) ?? 0) + 1);
+    this.dirtyScopes.add(scopeKey);
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** A change in the middle of a stroke: shown now, saved when the stroke is committed. */
+  private changed(scopeKey: string): void {
+    this.touch(scopeKey);
+    this.emit();
+  }
+
+  private preferencesChanged(): void {
+    this.preferencesRevision += 1;
+    this.dirtyPreferences = true;
+    this.notifyAndSave();
   }
 
   private notifyAndSave(): void {
-    for (const listener of this.listeners) listener();
+    this.emit();
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
-      void this.persist(this.data);
+      this.save();
     }, 250);
+  }
+
+  private save(): void {
+    const scopes = this.dirtyScopes;
+    const preferences = this.dirtyPreferences;
+    this.dirtyScopes = new Set();
+    this.dirtyPreferences = false;
+    const failed = (err: unknown): void => {
+      for (const scopeKey of scopes) this.dirtyScopes.add(scopeKey);
+      this.dirtyPreferences ||= preferences;
+      console.error('[hex-tiles-for-atlas] Could not save the tiles:', err);
+    };
+    try {
+      Promise.resolve(this.persist(this.data)).catch(failed);
+    } catch (err) {
+      failed(err);
+    }
   }
 }

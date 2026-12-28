@@ -119,7 +119,7 @@ export interface HexPathCell {
   readonly variant: number;
 }
 
-export type HexTileMode = 'select' | 'paint' | 'road' | 'river' | 'erase' | 'reveal';
+export type HexTileMode = 'select' | 'paint' | 'fill' | 'road' | 'river' | 'erase' | 'reveal';
 
 export interface ToolPreferences {
   mode: HexTileMode;
@@ -139,6 +139,11 @@ export interface SceneFogState {
   enabled: boolean;
   /** Keyed by axial `"q,r"` for every discovered hex on this scene/level. */
   revealed: Record<string, true>;
+  /**
+   * Whether the fog also covers cells with no tile. Left out on scenes fogged before this
+   * could be chosen: they keep covering tiles only, until the fog is turned on again.
+   */
+  bareGround?: boolean | undefined;
 }
 
 /** Keyed by `${mapPath}::${levelId}` -> record of `q,r` -> HexTile. */

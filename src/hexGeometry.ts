@@ -11,6 +11,8 @@ import type {
 const SQRT3 = Math.sqrt(3);
 
 export const MAX_HEX_TILES = 10_000;
+/** The most cells of a map that are listed at once, so a grid of tiny cells can't freeze Obsidian. */
+export const MAX_MAP_CELLS = 100_000;
 export const DEFAULT_HEX_TILE_SCALE = 1.07;
 export const HEX_TILE_SCALE_RANGE = { min: 0.5, max: 3, step: 0.01 } as const;
 export const DEFAULT_TILE_SPAN = 1;
@@ -353,10 +355,29 @@ export function hexLine(a: AxialCoord, b: AxialCoord, orientation: GridOrientati
   return out;
 }
 
+/**
+ * The cells a brush passes over between two pointer positions, both included. Unlike `hexLine`,
+ * a slanted stroke on a square grid steps corner to corner, so it stays one cell wide.
+ */
+export function strokeCells(a: AxialCoord, b: AxialCoord, orientation: GridOrientation = 'flat'): AxialCoord[] {
+  if (orientation !== 'square') return hexLine(a, b, orientation);
+  const steps = Math.max(Math.abs(b.q - a.q), Math.abs(b.r - a.r));
+  const out: AxialCoord[] = [{ q: a.q, r: a.r }];
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    out.push({ q: Math.round(a.q + (b.q - a.q) * t) + 0, r: Math.round(a.r + (b.r - a.r) * t) + 0 });
+  }
+  return out;
+}
+
 /** Deterministic cloud variant index (`0..variantCount-1`) for `(q, r)`. */
 export function fogVariantIndex(q: number, r: number, variantCount = 3): number {
-  const hash = Math.imul(q, 73_856_093) ^ Math.imul(r, 19_349_663);
-  return ((hash % variantCount) + variantCount) % variantCount;
+  let hash = Math.imul(q, 73_856_093) ^ Math.imul(r, 19_349_663);
+  // Stir the high bits down: without it, 2 variants make a checkerboard and 4 a repeating block.
+  hash = Math.imul(hash ^ (hash >>> 15), 0x2c1b_3c6d);
+  hash = Math.imul(hash ^ (hash >>> 12), 0x297a_2d39);
+  hash ^= hash >>> 15;
+  return (hash >>> 0) % Math.max(1, variantCount);
 }
 
 export function hexVertices(layout: HexLayout, center: Point): Point[] {
@@ -426,7 +447,7 @@ export function hexLayerZIndex(center: Point, sublayer: 0 | 1 | 2): number {
 }
 
 /** Every axial hex coordinate whose center falls within `rect` (for Fill all hexes). */
-export function hexesInMapRect(layout: HexLayout, rect: MapRect): AxialCoord[] {
+export function hexesInMapRect(layout: HexLayout, rect: MapRect, limit = MAX_HEX_TILES): AxialCoord[] {
   if (!(rect.width > 0) || !(rect.height > 0) || !(layout.size > 0)) return [];
   const corners: Point[] = [
     { x: rect.x, y: rect.y },
@@ -440,22 +461,42 @@ export function hexesInMapRect(layout: HexLayout, rect: MapRect): AxialCoord[] {
   const minR = Math.min(...axials.map((c) => c.r)) - 2;
   const maxR = Math.max(...axials.map((c) => c.r)) + 2;
 
-  const right = rect.x + rect.width;
-  const bottom = rect.y + rect.height;
-  const seen = new Set<string>();
   const coords: AxialCoord[] = [];
   for (let q = minQ; q <= maxQ; q++) {
     for (let r = minR; r <= maxR; r++) {
-      const center = axialToPixel(layout, { q, r });
-      if (center.x < rect.x || center.x > right || center.y < rect.y || center.y > bottom) continue;
-      const key = axialKey({ q, r });
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (!isCellInMapRect(layout, rect, { q, r })) continue;
       coords.push({ q, r });
-      if (coords.length >= MAX_HEX_TILES) return coords;
+      if (coords.length >= limit) return coords;
     }
   }
   return coords;
+}
+
+/** True when the middle of `cell` is on the map. */
+export function isCellInMapRect(layout: HexLayout, rect: MapRect, cell: AxialCoord): boolean {
+  const { x, y } = axialToPixel(layout, cell);
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+}
+
+let coveringCells: { readonly key: string; readonly cells: readonly AxialCoord[] } | null = null;
+
+/** Every cell that shows some of the map, the ones cut off by its edge included. */
+export function cellsCoveringMapRect(layout: HexLayout, rect: MapRect): readonly AxialCoord[] {
+  const key = JSON.stringify([
+    layout.orientation, layout.size, layout.originX, layout.originY, rect.x, rect.y, rect.width, rect.height,
+  ]);
+  // Asked for on every change to the fog, for the same map.
+  if (coveringCells?.key === key) return coveringCells.cells;
+  // Just under half a cell, so cells that only touch the edge stay out.
+  const { width, height } = hexCellExtent(layout);
+  const [dx, dy] = [width * 0.48, height * 0.48];
+  const cells = hexesInMapRect(
+    layout,
+    { x: rect.x - dx, y: rect.y - dy, width: rect.width + dx * 2, height: rect.height + dy * 2 },
+    MAX_MAP_CELLS,
+  );
+  coveringCells = { key, cells };
+  return cells;
 }
 
 /**

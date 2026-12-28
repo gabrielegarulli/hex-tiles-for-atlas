@@ -12,6 +12,7 @@ import { BUILT_IN_FOG_VARIANTS, drawBuiltInFog, listFogImages } from './fogAsset
 import {
   axialKey,
   axialToPixel,
+  cellsCoveringMapRect,
   clampSpan,
   DEFAULT_TILE_SPAN,
   fogVariantIndex,
@@ -29,6 +30,7 @@ import {
   buildPathLookup,
   drawBuiltInCardBack,
   drawEmptyTileBack,
+  drawMissingTile,
   drawTileBadge,
   isSharedTileBack,
   listVaultImagePaths,
@@ -79,7 +81,7 @@ const FLIP_ANIMATION_MS = 200;
 /** Opacity of the card-back overlay over front art when GM peek is enabled. */
 const GM_PEEK_BACK_ALPHA = 0.65;
 
-export type HoverKind = 'paint' | 'road' | 'river' | 'erase' | 'reveal' | 'hide' | 'select';
+export type HoverKind = 'paint' | 'fill' | 'road' | 'river' | 'erase' | 'reveal' | 'hide' | 'select';
 
 export interface PathShapeAutoSummary {
   /** First piece's vault image path for this shape's canonical mask (if matched by folder images). */
@@ -173,6 +175,11 @@ export class HexTileLayer {
   private readonly textures = new Map<string, PixiTexture>();
   private readonly builtInCardBackTextures = new Map<GridOrientation, PixiTexture>();
   private readonly emptyBackTextures = new Map<GridOrientation, PixiTexture>();
+  private readonly missingTextures = new Map<GridOrientation, PixiTexture>();
+  /** Images that aren't in the vault or can't be read. Not tried again until they change. */
+  private readonly missing = new Set<string>();
+  /** What the map was last drawn from, to skip Atlas VTT changes that don't concern it. */
+  private drawnFrom: string | null = null;
   private badgeContainer: PixiContainer | null = null;
   private badgesVisible = false;
   /** Badge pictures by image path, drawn when the image itself is decoded. */
@@ -196,14 +203,34 @@ export class HexTileLayer {
     private readonly handle: AtlasViewHandle,
     private readonly store: HexTileStore,
   ) {
+    this.sync();
     this.unsubs.push(
       handle.subscribe(() => {
-        this.sync();
+        this.syncIfChanged();
         this.syncHover();
       }),
-      store.subscribe(() => this.sync()),
+      store.subscribe(() => this.syncIfChanged()),
     );
-    this.sync();
+  }
+
+  /** False when a map is on screen, but no way to draw on it was found in this version of Atlas VTT. */
+  canDraw(): boolean {
+    const { mapPath, layout, isMapLoading } = this.handle.readState();
+    return !mapPath || !layout || isMapLoading || this.kit !== null || this.handle.getMapRect() === null;
+  }
+
+  /** Draws the map again if the scene, the view of it or the preferences are not what is drawn. */
+  syncIfChanged(): void {
+    if (this.drawnFrom === null || this.drawnFrom !== this.drawingKey()) this.sync();
+  }
+
+  private drawingKey(): string {
+    const snap = this.handle.readState();
+    const scopeKey = snap.mapPath ? sceneLevelKey(snap.mapPath, snap.viewedLevel) : '';
+    return JSON.stringify([
+      scopeKey, this.store.getRevision(scopeKey), snap.layout, snap.isMapLoading, snap.isGMView, snap.isPlayerView,
+      this.handle.getMapRect(), this.badgesVisible,
+    ]);
   }
 
   setHover(hex: AxialCoord | null, kind: HoverKind = 'paint', span: number = DEFAULT_TILE_SPAN): void {
@@ -290,6 +317,7 @@ export class HexTileLayer {
 
   sync(): void {
     if (this.destroyed) return;
+    this.drawnFrom = null;
     const snap = this.handle.readState();
     if (!snap.mapPath || !snap.layout || snap.isMapLoading) {
       this.clearSprites();
@@ -329,13 +357,14 @@ export class HexTileLayer {
     }
 
     // Rivers sit over terrain (sublayer 1); roads sit over rivers (sublayer 2).
-    this.syncPaths('river', scopeKey, snap.layout, kit);
-    this.syncPaths('road', scopeKey, snap.layout, kit);
+    this.syncPaths('river', scopeKey, snap.layout, kit, isGM);
+    this.syncPaths('road', scopeKey, snap.layout, kit, isGM);
 
     this.container.sortChildren?.();
 
     this.syncFog(scopeKey, tiles, snap.layout, kit, isGM);
     this.syncBadges(scopeKey, tiles, snap.layout, kit, isGM);
+    this.drawnFrom = this.drawingKey();
   }
 
   private syncBadges(
@@ -448,12 +477,12 @@ export class HexTileLayer {
     const revealed = this.store.getRevealedSet(scopeKey);
     const wanted = new Set<string>();
 
-    for (const tile of tiles) {
-      const key = axialKey({ q: tile.q, r: tile.r });
-      if (revealed[key]) continue;
+    for (const patch of [...tiles, ...this.bareCells(scopeKey, layout)]) {
+      const key = axialKey(patch);
+      if (revealed[key] || wanted.has(key)) continue;
       wanted.add(key);
 
-      const variant = fogVariantIndex(tile.q, tile.r, this.fogTextures.length);
+      const variant = fogVariantIndex(patch.q, patch.r, this.fogTextures.length);
       const texture = this.fogTextures[variant] ?? this.fogTextures[0]!;
       let entry = this.fogSprites.get(key);
       if (!entry) {
@@ -462,13 +491,13 @@ export class HexTileLayer {
         entry = { sprite, variant };
         this.fogSprites.set(key, entry);
         this.fogContainer.addChild(sprite);
-      } else if (entry.variant !== variant) {
+      } else if (entry.variant !== variant || entry.sprite.texture !== texture) {
         entry.sprite.texture = texture;
         entry.variant = variant;
       }
 
-      const span = clampSpan(tile.span ?? DEFAULT_TILE_SPAN);
-      const center = tileFootprintCenter(layout, { q: tile.q, r: tile.r }, span);
+      const span = clampSpan(patch.span ?? DEFAULT_TILE_SPAN);
+      const center = tileFootprintCenter(layout, { q: patch.q, r: patch.r }, span);
       const dims = tileFootprintSpriteSize(layout, texture.width, texture.height, fogScale, span);
       entry.sprite.position.set(center.x, center.y);
       entry.sprite.width = dims.width;
@@ -485,6 +514,17 @@ export class HexTileLayer {
     this.fogContainer.sortChildren?.();
   }
 
+  /** The cells with no tile that the fog covers too: all of the map, and any road or river off it. */
+  private bareCells(scopeKey: string, layout: HexLayout): Array<AxialCoord & { readonly span?: number }> {
+    if (!this.store.isBareGroundFogged(scopeKey)) return [];
+    const rect = this.handle.getMapRect();
+    return [
+      ...(rect ? cellsCoveringMapRect(layout, rect) : []),
+      ...this.store.getPaths(scopeKey, 'road').map(({ q, r }) => ({ q, r })),
+      ...this.store.getPaths(scopeKey, 'river').map(({ q, r }) => ({ q, r })),
+    ].filter((cell) => !this.store.isCellCovered(scopeKey, axialKey(cell), layout.orientation));
+  }
+
   /** Forgets the fog textures, so the next sync decodes the fog folder again. */
   reloadFog(): void {
     this.fogSource = null;
@@ -497,6 +537,7 @@ export class HexTileLayer {
     const stalePaths = [changedPath, oldPath].filter((p): p is string => Boolean(p));
     let clearedSprite = false;
     for (const p of stalePaths) {
+      this.missing.delete(p);
       if (!this.textures.has(p)) continue;
       for (const [id, entry] of this.sprites) {
         if (entry.frontImagePath === p || entry.backImagePath === p) {
@@ -631,6 +672,7 @@ export class HexTileLayer {
     scopeKey: string,
     layout: HexLayout,
     kit: PixiKit,
+    isGM: boolean,
   ): void {
     if (!this.container) return;
     const cells = this.store.getPaths(scopeKey, kind);
@@ -659,6 +701,9 @@ export class HexTileLayer {
 
     for (const cell of cells) {
       const key = axialKey(cell);
+      const coveringTile = this.store.findTileAtCell(scopeKey, cell, layout.orientation);
+      // A road over a face-down tile would tell the players what is on its other side.
+      if (!isGM && coveringTile?.faceDown === true) continue;
       const texInfo = this.getOrBuildPathTexture(kind, bank, cell, layout.orientation, kit);
       if (!texInfo) continue;
 
@@ -676,7 +721,6 @@ export class HexTileLayer {
       }
 
       const center = axialToPixel(layout, cell);
-      const coveringTile = this.store.findTileAtCell(scopeKey, cell, layout.orientation);
       let renderScale: number;
       if (texInfo.isBuiltIn) {
         renderScale = 1;
@@ -880,19 +924,16 @@ export class HexTileLayer {
    */
   private ensureFogTextures(kit: PixiKit, source: string, paths: readonly string[]): void {
     if (this.fogLoadingSource === source) return;
+    // The built-in clouds cover the map until the images are read, so nothing shows in between.
+    if (this.fogTextures.length === 0) this.fogTextures = this.drawBuiltInFogTextures(kit);
     this.fogLoadingSource = source;
     void Promise.all(paths.map((path) => decodeVaultImageToCanvas(this.app, path).catch(() => null)))
       .then((decoded) => {
         if (this.destroyed || this.fogLoadingSource !== source) return;
-        let canvases = decoded.filter((c): c is HTMLCanvasElement => c !== null);
-        if (canvases.length === 0) {
-          canvases = Array.from({ length: BUILT_IN_FOG_VARIANTS }, (_, i) => drawBuiltInFog(i))
-            .filter((c): c is HTMLCanvasElement => c !== null);
-        }
-        const old = this.fogTextures;
-        this.clearFogSprites();
-        for (const tex of old) tex.destroy(true);
-        this.fogTextures = canvases.map((c) => kit.textureFromCanvas(c));
+        const canvases = decoded.filter((c): c is HTMLCanvasElement => c !== null);
+        this.replaceFogTextures(canvases.length > 0
+          ? canvases.map((c) => kit.textureFromCanvas(c))
+          : this.drawBuiltInFogTextures(kit));
         this.fogSource = source;
         this.sync();
       })
@@ -902,6 +943,19 @@ export class HexTileLayer {
       .finally(() => {
         if (this.fogLoadingSource === source) this.fogLoadingSource = null;
       });
+  }
+
+  private drawBuiltInFogTextures(kit: PixiKit): PixiTexture[] {
+    return Array.from({ length: BUILT_IN_FOG_VARIANTS }, (_, i) => drawBuiltInFog(i))
+      .filter((c): c is HTMLCanvasElement => c !== null)
+      .map((c) => kit.textureFromCanvas(c));
+  }
+
+  private replaceFogTextures(next: PixiTexture[]): void {
+    const old = this.fogTextures;
+    this.clearFogSprites();
+    this.fogTextures = next;
+    for (const tex of old) tex.destroy(true);
   }
 
   private getVaultPathLookup(): Map<string, string> {
@@ -932,6 +986,23 @@ export class HexTileLayer {
     return tex;
   }
 
+  /** The image's texture, a stand-in when there is no such image, or `null` while it is being read. */
+  private getTileTexture(imagePath: string, orientation: GridOrientation, kit: PixiKit): PixiTexture | null {
+    const texture = this.textures.get(imagePath);
+    if (texture) return texture;
+    if (!this.missing.has(imagePath)) {
+      this.ensureTexture(imagePath, kit);
+      return null;
+    }
+    const cached = this.missingTextures.get(orientation);
+    if (cached) return cached;
+    const canvas = drawMissingTile(orientation);
+    if (!canvas) return null;
+    const standIn = kit.textureFromCanvas(canvas);
+    this.missingTextures.set(orientation, standIn);
+    return standIn;
+  }
+
   private resolveBackTexture(
     backPath: string | null,
     orientation: GridOrientation,
@@ -956,11 +1027,8 @@ export class HexTileLayer {
     gmPeek: boolean,
     pathLookup: ReadonlyMap<string, string>,
   ): void {
-    const frontTexture = this.textures.get(tile.imagePath);
-    if (!frontTexture) {
-      this.ensureTexture(tile.imagePath, kit);
-      return;
-    }
+    const frontTexture = this.getTileTexture(tile.imagePath, layout.orientation, kit);
+    if (!frontTexture) return;
 
     const span = clampSpan(tile.span ?? DEFAULT_TILE_SPAN);
     const wantFaceDown = tile.faceDown === true;
@@ -1077,7 +1145,7 @@ export class HexTileLayer {
 
   private scheduleFlipFrame(): void {
     if (this.flipRafId !== null || this.destroyed) return;
-    this.flipRafId = window.requestAnimationFrame((now) => {
+    this.flipRafId = this.handle.win.requestAnimationFrame((now) => {
       this.flipRafId = null;
       this.stepFlipAnimations(now);
     });
@@ -1101,7 +1169,7 @@ export class HexTileLayer {
         this.activeFlips.delete(id);
         continue;
       }
-      const frontTex = this.textures.get(entry.frontImagePath);
+      const frontTex = this.getTileTexture(entry.frontImagePath, snap.layout.orientation, kit);
       if (!frontTex) {
         this.activeFlips.delete(id);
         continue;
@@ -1126,18 +1194,23 @@ export class HexTileLayer {
 
   private cancelFlipAnimations(): void {
     if (this.flipRafId !== null) {
-      window.cancelAnimationFrame(this.flipRafId);
+      this.handle.win.cancelAnimationFrame(this.flipRafId);
       this.flipRafId = null;
     }
     this.activeFlips.clear();
   }
 
   private ensureTexture(imagePath: string, kit: PixiKit): void {
-    if (this.loading.has(imagePath) || this.textures.has(imagePath)) return;
+    if (this.loading.has(imagePath) || this.textures.has(imagePath) || this.missing.has(imagePath)) return;
     this.loading.add(imagePath);
     void decodeVaultImageToCanvas(this.app, imagePath)
       .then((canvas) => {
-        if (this.destroyed || !canvas) return;
+        if (this.destroyed) return;
+        if (!canvas) {
+          this.missing.add(imagePath);
+          this.sync();
+          return;
+        }
         const badge = drawTileBadge(canvas);
         if (badge) this.badgeCanvases.set(imagePath, badge);
         const texture = kit.textureFromCanvas(canvas);
@@ -1145,7 +1218,10 @@ export class HexTileLayer {
         this.sync();
       })
       .catch((err: unknown) => {
-        console.warn(`[atlas-hex-tiles] Failed to decode ${imagePath}:`, err);
+        console.warn(`[hex-tiles-for-atlas] Failed to decode ${imagePath}:`, err);
+        if (this.destroyed || this.textures.has(imagePath)) return;
+        this.missing.add(imagePath);
+        this.sync();
       })
       .finally(() => {
         this.loading.delete(imagePath);
@@ -1237,9 +1313,10 @@ export class HexTileLayer {
     });
     ctx.closePath();
 
-    const accent = getComputedStyle(activeDocument.body).getPropertyValue('--interactive-accent').trim() || '#7c3aed';
+    const accent = getComputedStyle(this.handle.containerEl.ownerDocument.body).getPropertyValue('--interactive-accent').trim() || '#7c3aed';
     const colors: Record<HoverKind, { stroke: string; fill: string }> = {
       paint: { stroke: accent, fill: 'rgba(124, 58, 237, 0.18)' },
+      fill: { stroke: accent, fill: 'rgba(124, 58, 237, 0.18)' },
       road: { stroke: '#d97706', fill: 'rgba(217, 119, 6, 0.22)' },
       river: { stroke: '#0ea5e9', fill: 'rgba(14, 165, 233, 0.22)' },
       erase: { stroke: '#ef4444', fill: 'rgba(239, 68, 68, 0.24)' },
@@ -1346,6 +1423,8 @@ export class HexTileLayer {
     this.builtInCardBackTextures.clear();
     for (const tex of this.emptyBackTextures.values()) tex.destroy(true);
     this.emptyBackTextures.clear();
+    for (const tex of this.missingTextures.values()) tex.destroy(true);
+    this.missingTextures.clear();
     this.vaultPathLookup = null;
     for (const tex of this.fogTextures) tex.destroy(true);
     this.fogTextures = [];
