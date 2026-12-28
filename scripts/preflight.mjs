@@ -5,8 +5,9 @@
 //   node scripts/preflight.mjs --release 1.2.3     # and the release's version
 //
 // The manifest's shape and its 250-character, no-"Obsidian" description,
-// package.json and versions.json in step with it, the root files a submission
-// needs, no image files, and a bundle with no eval, child_process, source map or local path.
+// package.json, versions.json and CHANGELOG.md in step with it, the root files
+// a submission needs, no image files, and a bundle with no eval, child_process,
+// source map or local path.
 // --release adds that the tag is exactly the manifest's version: x.y.z, no
 // "v", which is how Obsidian and BRAT look a release up.
 import fs from 'node:fs';
@@ -34,7 +35,7 @@ const json = (f) => {
   }
 };
 
-for (const f of ['README.md', 'LICENSE', 'manifest.json', 'versions.json', 'package.json', 'package-lock.json', 'styles.css']) {
+for (const f of ['README.md', 'LICENSE', 'manifest.json', 'versions.json', 'package.json', 'package-lock.json', 'styles.css', 'CHANGELOG.md']) {
   if (!exists(f)) errors.push(`${f} is missing`);
 }
 
@@ -62,6 +63,13 @@ if (pkg.version !== manifest.version) errors.push(`package.json version ${pkg.ve
 if (exists('versions.json')) {
   const versions = json('versions.json');
   if (versions[manifest.version] !== manifest.minAppVersion) errors.push('versions.json does not map the current version to minAppVersion');
+}
+
+// Atlas VTT's updates window shows a release's notes from its section here.
+if (exists('CHANGELOG.md')) {
+  const headings = read('CHANGELOG.md').split(/\r?\n/).filter((line) => line.startsWith('## '));
+  for (const h of headings) if (!/^## \d+\.\d+\.\d+( - \d{4}-\d{2}-\d{2})?$/.test(h)) errors.push(`CHANGELOG.md heading "${h}" must be "## x.y.z" or "## x.y.z - YYYY-MM-DD"`);
+  if (!headings.some((h) => h.split(' ')[1] === manifest.version)) errors.push(`CHANGELOG.md has no section for ${manifest.version}`);
 }
 
 // The directory wants the author's profile, not the plugin's own repository.

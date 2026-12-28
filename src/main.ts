@@ -1,5 +1,7 @@
 import { Notice, Plugin, TFile, View, type TAbstractFile, type WorkspaceLeaf } from 'obsidian';
+import changelog from '../CHANGELOG.md';
 import { ATLAS_VIEW_TYPE, discoverAtlasViews, type AtlasViewHandle } from './atlasBridge';
+import { joinUpdateHub } from './atlasHub';
 import { HexTileController } from './hexTileController';
 import { HexTileLayer } from './hexTileLayer';
 import { HexTileToolbar } from './hexTileToolbar';
@@ -75,6 +77,8 @@ export default class AtlasHexTilesPlugin extends Plugin {
     // Poll briefly so maps whose Pixi viewport finishes initializing asynchronously still attach.
     this.scanTimer = window.setInterval(() => this.syncViews(), 1200);
     this.app.workspace.onLayoutReady(() => this.syncViews());
+
+    joinUpdateHub(this, changelog);
   }
 
   /** `data.json` was changed by something else, such as a sync service. */

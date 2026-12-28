@@ -92,6 +92,7 @@ Check your change in both the light and the dark theme.
 | --- | --- |
 | `src/main.ts` | The plugin: finds Atlas VTT views and mounts a layer and toolbar on each |
 | `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, its PIXI viewport, its scene |
+| `src/atlasHub.ts` | Lists the plugin and its CHANGELOG.md in Atlas VTT's updates window |
 | `src/hexGeometry.ts` | Hex maths: pixel ↔ hex, neighbours, draw order |
 | `src/hexTileLayer.ts` | Draws tiles and fog on the map |
 | `src/hexTileController.ts` | Turns pointer input into select, move, resize, paint, fill, erase and reveal |
@@ -109,8 +110,9 @@ Check your change in both the light and the dark theme.
 ## Releases
 
 The maintainer merges `develop` into `main`, bumps the version in `manifest.json`, `package.json` and
-`versions.json`, then runs **Actions → Prepare Plugin Release** with that
-version. It runs every check above, attests the build, and creates a **draft**
+`versions.json`, adds the version's section to `CHANGELOG.md`
+(`## 0.1.0 - 2026-12-16`, with `###` for headings inside it), then runs
+**Actions → Prepare Plugin Release** with that version. It runs every check above, attests the build, and creates a **draft**
 release tagged with the bare version (`0.1.0`, never `v0.1.0`, as Obsidian and
 BRAT expect) carrying `main.js`, `manifest.json` and `styles.css`. Publishing
 the draft is done by hand.
