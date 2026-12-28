@@ -25,6 +25,8 @@ const ctx = await esbuild.context({
   entryPoints: ['src/main.ts'],
   bundle: true,
   external: ['obsidian', 'electron'],
+  // CHANGELOG.md goes into the bundle, for Atlas VTT's updates window.
+  loader: { '.md': 'text' },
   format: 'cjs',
   target: 'es2022',
   logLevel: 'info',

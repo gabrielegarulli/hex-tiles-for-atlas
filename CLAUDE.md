@@ -83,6 +83,7 @@ a test vault").
 | --- | --- |
 | `src/main.ts` | The plugin: finds Atlas VTT views and mounts a layer and toolbar on each |
 | `src/atlasBridge.ts` | Reaches into an Atlas VTT view: its grid, PIXI viewport and scene |
+| `src/atlasHub.ts` | Lists the plugin and its CHANGELOG.md in Atlas VTT's updates window |
 | `src/hexGeometry.ts` | Grid maths: pixel ↔ cell (flat/pointy hex & square), neighbours, draw order |
 | `src/hexTileLayer.ts` | Draws tiles and fog on the map |
 | `src/hexTileController.ts` | Turns pointer input into select, move, resize, paint, fill, erase and reveal |
