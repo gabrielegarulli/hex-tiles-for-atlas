@@ -173,7 +173,43 @@ export function drawEmptyTileBack(orientation: GridOrientation): HTMLCanvasEleme
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // The image icon, on a 24-unit grid centred on the cell.
+  traceImageIcon(ctx, width, height);
+  ctx.stroke();
+  return canvas;
+}
+
+/** Stands in for a tile image that is no longer in the vault, or can't be read. */
+export function drawMissingTile(orientation: GridOrientation): HTMLCanvasElement | null {
+  const width = orientation === 'square' ? 384 : (orientation === 'flat' ? 448 : 388);
+  const height = orientation === 'square' ? 384 : (orientation === 'flat' ? 388 : 448);
+  const canvas = createEl('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  traceCell(ctx, orientation, width, height, 1);
+  ctx.fillStyle = '#3a2323';
+  ctx.fill();
+
+  traceCell(ctx, orientation, width, height, 0.86);
+  ctx.strokeStyle = '#c77b7b';
+  ctx.lineWidth = 9;
+  ctx.setLineDash([28, 22]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // The image icon, struck through.
+  traceImageIcon(ctx, width, height);
+  ctx.moveTo(2, 22);
+  ctx.lineTo(22, 2);
+  ctx.strokeStyle = '#e0a3a3';
+  ctx.stroke();
+  return canvas;
+}
+
+/** Traces the image icon on a 24-unit grid centred on the cell, and leaves `ctx` on that grid. */
+function traceImageIcon(ctx: CanvasRenderingContext2D, width: number, height: number): void {
   const unit = Math.min(width, height) / 60;
   ctx.translate(width / 2 - 12 * unit, height / 2 - 12 * unit);
   ctx.scale(unit, unit);
@@ -189,8 +225,6 @@ export function drawEmptyTileBack(orientation: GridOrientation): HTMLCanvasEleme
   ctx.lineTo(17.9, 11.9);
   ctx.quadraticCurveTo(16.5, 10.5, 15.1, 11.9);
   ctx.lineTo(6, 21);
-  ctx.stroke();
-  return canvas;
 }
 
 /** Draws the round badge that shows a two-sided tile's other side. */

@@ -12,8 +12,24 @@ export interface VaultImages {
   readonly byFolder: ReadonlyMap<string, readonly VaultImageEntry[]>;
 }
 
+/** The lists by whether they leave tile backs out, until an image in the vault changes. */
+const listed = new Map<boolean, VaultImages>();
+
+/** Forgets the lists of images, so the next use reads the vault again. */
+export function forgetVaultImages(): void {
+  listed.clear();
+}
+
 /** Every folder of the vault that holds images, with those images in name order. */
 export function collectVaultFolders(app: App, excludeTileBacks = false): VaultImages {
+  const known = listed.get(excludeTileBacks);
+  if (known) return known;
+  const images = readVaultFolders(app, excludeTileBacks);
+  listed.set(excludeTileBacks, images);
+  return images;
+}
+
+function readVaultFolders(app: App, excludeTileBacks: boolean): VaultImages {
   const byFolder = new Map<string, VaultImageEntry[]>();
   for (const file of app.vault.getFiles()) {
     if (!(file instanceof TFile) || !TILE_IMAGE_RE.test(file.path)) continue;

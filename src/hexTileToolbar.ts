@@ -1,13 +1,23 @@
 import { setIcon, type App } from 'obsidian';
 import type { AtlasViewHandle } from './atlasBridge';
-import { clampSpan, DEFAULT_TILE_SPAN, footprintAnchorsInMapRect, spanLabel } from './hexGeometry';
+import {
+  axialKey,
+  cellsCoveringMapRect,
+  clampSpan,
+  DEFAULT_TILE_SPAN,
+  hexesInMapRect,
+  MAX_HEX_TILES,
+  MAX_MAP_CELLS,
+  spanLabel,
+} from './hexGeometry';
 import type { ControllerStateSource } from './hexTileController';
 import type { PathBankSummary } from './hexTileLayer';
 import { collectVaultFolders, imageName, renderImagePicker, type VaultImages } from './imagePicker';
+import { keepFocus } from './keepFocus';
 import { renderPathMappingPanel } from './pathMappingPanel';
 import type { OverlayToolbar } from './tileOverlay';
 import { sceneLevelKey, type HexTileStore } from './tileStore';
-import type { HexTileMode, PathKind, ToolbarPosition, ToolPreferences } from './types';
+import type { AxialCoord, HexTileMode, PathKind, ToolbarPosition, ToolPreferences } from './types';
 
 const EDGE_MARGIN = 12;
 const DRAG_THRESHOLD_PX = 4;
@@ -36,6 +46,7 @@ interface ToolButton {
 const TOOLS: readonly ToolButton[] = [
   { mode: 'select', icon: 'mouse-pointer-2', label: 'Select', text: 'Select', hint: 'Move, resize, turn over or change a tile' },
   { mode: 'paint', icon: 'paintbrush', label: 'Paint', text: 'Paint', hint: 'Click or drag · Alt / right-click erases' },
+  { mode: 'fill', icon: 'paint-bucket', label: 'Fill', hint: 'Swaps a patch of like tiles, or fills a gap · Alt / right-click erases' },
   { mode: 'road', icon: 'route', label: 'Draw roads', hint: 'Click a road to change its style · Alt / right-click erases' },
   { mode: 'river', icon: 'waves', label: 'Draw rivers', hint: 'Click a river to change its style · Alt / right-click erases' },
   { mode: 'erase', icon: 'eraser', label: 'Erase', hint: 'Removes tiles, roads and rivers' },
@@ -70,6 +81,12 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
   private noteTimer: number | null = null;
   private readonly stateListeners = new Set<() => void>();
   private readonly unsubs: Array<() => void> = [];
+  /** The bar's buttons, made once: replacing them on every change would drop the keyboard focus. */
+  private readonly toolButtons = new Map<HexTileMode, HTMLButtonElement>();
+  private readonly fogDot: HTMLElement;
+  private readonly undoButton: HTMLButtonElement;
+  private readonly redoButton: HTMLButtonElement;
+  private readonly moreButton: HTMLButtonElement;
 
   private dragState: {
     startX: number;
@@ -112,6 +129,26 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.tooltipEl = this.root.createDiv({ cls: 'aht-tooltip', attr: { role: 'tooltip' } });
     this.barEl = this.root.createDiv({ cls: 'aht-bar', attr: { role: 'toolbar', 'aria-label': 'Hex Tiles' } });
 
+    this.fogDot = createSpan({ cls: 'aht-fog-dot', attr: { 'aria-hidden': 'true' } });
+    this.addGrip();
+    for (const tool of TOOLS) this.toolButtons.set(tool.mode, this.addToolButton(tool));
+    this.barEl.createDiv({ cls: 'aht-bar-divider' });
+    this.undoButton = this.addBarButton('undo-2', 'Undo', () => 'Undo last tile, path, or fog change', () => {
+      const scopeKey = this.currentScopeKey();
+      if (scopeKey) this.store.undo(scopeKey);
+    });
+    this.redoButton = this.addBarButton('redo-2', 'Redo', () => 'Redo last tile, path, or fog change', () => {
+      const scopeKey = this.currentScopeKey();
+      if (scopeKey) this.store.redo(scopeKey);
+    });
+    this.moreButton = this.addBarButton('more-horizontal', 'Whole map', () => 'Fill, turn over, clear and more', () => {
+      this.hideTooltip();
+      this.setNote('');
+      this.openMenu = this.openMenu ? null : 'menu';
+      this.refresh();
+    });
+    this.moreButton.addClass('aht-choice');
+
     this.resizeObserver = new ResizeObserver(() => {
       this.syncMetricsFromAtlas();
       this.applyPosition();
@@ -120,9 +157,9 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.resizeObserver.observe(this.barEl);
 
     this.root.ownerDocument.addEventListener('pointerdown', this.onDocPointerDown);
-    window.addEventListener('pointermove', this.onWinPointerMove);
-    window.addEventListener('pointerup', this.onWinPointerUp);
-    window.addEventListener('pointercancel', this.onWinPointerUp);
+    this.handle.win.addEventListener('pointermove', this.onWinPointerMove);
+    this.handle.win.addEventListener('pointerup', this.onWinPointerUp);
+    this.handle.win.addEventListener('pointercancel', this.onWinPointerUp);
     this.unsubs.push(
       handle.subscribe(() => {
         const nextTool = handle.readState().activeTool;
@@ -130,6 +167,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
           this.lastAtlasTool = nextTool;
           if (this.active) this.setActive(false);
         }
+        this.syncMetricsFromAtlas();
         this.refresh();
       }),
       store.subscribe(() => this.refresh()),
@@ -188,6 +226,16 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.renderHint();
   }
 
+  /** Keeps the chosen folder and tile when they are renamed in the vault. */
+  followRenames(renameImage: (path: string) => string, renameFolder: (path: string) => string): void {
+    this.prefs.folder = renameFolder(this.prefs.folder);
+    if (this.prefs.imagePath) this.prefs.imagePath = renameImage(this.prefs.imagePath);
+  }
+
+  showNote(note: string): void {
+    this.setNote(note);
+  }
+
   setArtScale(scale: number): void {
     this.store.setPreferences({ scale });
   }
@@ -217,7 +265,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     return this.prefs.mode === 'select' ? 'default' : 'crosshair';
   }
 
-  private showTooltip(target: HTMLElement, label: string, hint?: string): void {
+  private showTooltip(target: HTMLElement, label: string, hint = ''): void {
     if (this.dragState || this.openMenu) return;
     // The line above the bar already explains the tool in use.
     if (target.getAttribute('aria-pressed') === 'true') return;
@@ -246,11 +294,11 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.tooltipEl.classList.remove('is-visible');
   }
 
-  private attachTooltip(el: HTMLElement, label: string, hint?: string): void {
-    el.addEventListener('pointerenter', () => this.showTooltip(el, label, hint));
+  private attachTooltip(el: HTMLElement, label: string, hint: () => string): void {
+    el.addEventListener('pointerenter', () => this.showTooltip(el, label, hint()));
     el.addEventListener('pointerleave', () => this.hideTooltip());
     el.addEventListener('pointerdown', () => this.hideTooltip());
-    el.addEventListener('focus', () => this.showTooltip(el, label, hint));
+    el.addEventListener('focus', () => this.showTooltip(el, label, hint()));
     el.addEventListener('blur', () => this.hideTooltip());
   }
 
@@ -327,7 +375,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.root.toggleClass('is-popover-below', spaceAbove < 340 && spaceBelow > spaceAbove);
   }
 
-  /** Reads the tile images again, and keeps a folder and tile chosen that exist. */
+  /** Reads the list of tile images, and keeps a folder and tile chosen that exist. */
   private syncImages(): void {
     this.images = collectVaultFolders(this.app, true);
     const { folders, byFolder } = this.images;
@@ -401,7 +449,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     }
   }
 
-  private refresh(): void {
+  refresh(): void {
     const snap = this.handle.readState();
     const savedPrefs = this.store.getPreferences();
     this.prefs.scale = savedPrefs.scale;
@@ -427,8 +475,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     }
 
     this.syncImages();
-    this.syncMetricsFromAtlas();
-    this.renderBar();
+    this.updateBar();
     if (this.openMenu === 'paths') this.pathBridge?.preloadPaths(this.pathPopoverTab);
     if (!this.isTypingInPopover()) this.renderPopover();
     this.renderHint();
@@ -465,60 +512,56 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.refresh();
   }
 
-  private renderBar(): void {
-    const hasGrid = this.handle.readState().layout !== null;
-    const scopeKey = this.currentScopeKey();
-    this.barEl.replaceChildren();
-
+  private addGrip(): void {
     const grip = this.barEl.createEl('button', {
       cls: 'aht-grip',
       attr: { type: 'button', 'aria-label': 'Move toolbar' },
     });
     setIcon(grip, 'grip-vertical');
-    this.attachTooltip(grip, 'Move toolbar', 'Drag anywhere on the map');
+    this.attachTooltip(grip, 'Move toolbar', () => 'Drag anywhere on the map');
     grip.addEventListener('pointerdown', (e) => this.beginDrag(e));
+  }
 
-    for (const tool of TOOLS) {
-      const on = this.active && this.prefs.mode === tool.mode;
-      const btn = this.addBarButton(tool.icon, tool.label, hasGrid ? tool.hint : 'Needs a square or hex grid', () =>
-        this.pickTool(tool.mode));
+  private addToolButton(tool: ToolButton): HTMLButtonElement {
+    const btn = this.addBarButton(
+      tool.icon,
+      tool.label,
+      () => (this.handle.readState().layout ? tool.hint : 'Needs a square or hex grid'),
+      () => this.pickTool(tool.mode),
+    );
+    if (tool.text) {
+      btn.addClass('aht-text-btn');
+      btn.createSpan({ text: tool.text });
+    }
+    return btn;
+  }
+
+  private updateBar(): void {
+    const hasGrid = this.handle.readState().layout !== null;
+    const scopeKey = this.currentScopeKey();
+    for (const [mode, btn] of this.toolButtons) {
+      const on = this.active && this.prefs.mode === mode;
       btn.disabled = !hasGrid;
       btn.toggleClass('is-active', on);
       btn.setAttribute('aria-pressed', String(on));
-      if (tool.text) {
-        btn.addClass('aht-text-btn');
-        btn.createSpan({ text: tool.text });
-      }
-      if (tool.mode === 'reveal' && scopeKey && this.store.isFogEnabled(scopeKey)) {
-        btn.addClass('aht-fog-btn', 'is-fog-on');
-        if (!on) btn.createSpan({ cls: 'aht-fog-dot', attr: { 'aria-hidden': 'true' } });
+      if (mode === 'reveal') {
+        const fogOn = scopeKey !== null && this.store.isFogEnabled(scopeKey);
+        btn.toggleClass('aht-fog-btn', fogOn);
+        btn.toggleClass('is-fog-on', fogOn);
+        if (fogOn && !on) btn.appendChild(this.fogDot);
+        else this.fogDot.remove();
       }
     }
-    this.barEl.createDiv({ cls: 'aht-bar-divider' });
-
-    const undo = this.addBarButton('undo-2', 'Undo', 'Undo last tile, path, or fog change', () => {
-      if (scopeKey) this.store.undo(scopeKey);
-    });
-    undo.disabled = !scopeKey || !this.store.canUndo(scopeKey);
-    const redo = this.addBarButton('redo-2', 'Redo', 'Redo last tile, path, or fog change', () => {
-      if (scopeKey) this.store.redo(scopeKey);
-    });
-    redo.disabled = !scopeKey || !this.store.canRedo(scopeKey);
-    const more = this.addBarButton('more-horizontal', 'Whole map', 'Fill, turn over, clear and more', () => {
-      this.hideTooltip();
-      this.setNote('');
-      this.openMenu = this.openMenu ? null : 'menu';
-      this.refresh();
-    });
-    more.addClass('aht-choice');
-    more.toggleClass('is-active', this.openMenu !== null);
-    more.setAttribute('aria-expanded', String(this.openMenu !== null));
+    this.undoButton.disabled = !scopeKey || !this.store.canUndo(scopeKey);
+    this.redoButton.disabled = !scopeKey || !this.store.canRedo(scopeKey);
+    this.moreButton.toggleClass('is-active', this.openMenu !== null);
+    this.moreButton.setAttribute('aria-expanded', String(this.openMenu !== null));
   }
 
   private currentPopover(): PopoverKind {
     if (this.openMenu) return this.openMenu;
     if (!this.active) return null;
-    if (this.prefs.mode === 'paint') return 'palette';
+    if (this.prefs.mode === 'paint' || this.prefs.mode === 'fill') return 'palette';
     return this.prefs.mode === 'reveal' ? 'fog' : null;
   }
 
@@ -532,18 +575,22 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
       const content = JSON.stringify([folder, imagePath, this.images.folders, paths]);
       if (content === this.paletteContent) return;
       const scrollTop = this.popoverEl.querySelector('.aht-grid')?.scrollTop ?? 0;
-      this.popoverEl.replaceChildren();
-      this.renderPalette();
+      keepFocus(this.popoverEl, () => {
+        this.popoverEl.replaceChildren();
+        this.renderPalette();
+      });
       const grid = this.popoverEl.querySelector('.aht-grid');
       if (grid && this.paletteContent.startsWith(JSON.stringify([folder]).slice(0, -1))) grid.scrollTop = scrollTop;
       this.paletteContent = content;
       return;
     }
     this.paletteContent = '';
-    this.popoverEl.replaceChildren();
-    if (kind === 'menu') this.renderMenu();
-    else if (kind === 'paths') this.renderPathPopover(this.pathPopoverTab);
-    else if (kind === 'fog') this.renderFogPopover();
+    keepFocus(this.popoverEl, () => {
+      this.popoverEl.replaceChildren();
+      if (kind === 'menu') this.renderMenu();
+      else if (kind === 'paths') this.renderPathPopover(this.pathPopoverTab);
+      else if (kind === 'fog') this.renderFogPopover();
+    });
   }
 
   private renderHint(): void {
@@ -564,6 +611,10 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
         const size = span > 1 ? ` at ${spanLabel(span, orientation)}` : '';
         return `Painting ${imageName(imagePath)}${size}. Click once, then pull a corner to make it bigger.`;
       }
+      case 'fill':
+        return imagePath
+          ? `Click a tile to change it and the matching tiles touching it to ${imageName(imagePath)}, or a gap to fill it.`
+          : 'Put tile images in your vault to start filling.';
       case 'road':
         return 'Drag from tile to tile to draw a road.';
       case 'river':
@@ -601,7 +652,8 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
       app: this.app,
       store: this.store,
       kind,
-      tileFolder: this.prefs.folder,
+      // The saved folder, as the map and the settings tab use: this.prefs may hold a stand-in for it.
+      tileFolder: this.store.getPreferences().folder,
       orientation: snap.layout?.orientation ?? 'flat',
       scopeKey: this.currentScopeKey(),
       folders,
@@ -666,7 +718,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     add(
       `Fill empty cells with ${imagePath ? imageName(imagePath) : 'a tile'}`,
       Boolean(layout && scopeKey && imagePath),
-      () => (this.fillMap() > 0 ? 'Map filled. Undo puts it back.' : 'Every cell already has a tile.'),
+      () => this.fillMap(),
     );
     add('Turn every tile face down', faceDown < tiles.length, () => {
       if (scopeKey) this.store.flipAllTiles(scopeKey, true);
@@ -707,9 +759,11 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     const isSquare = this.handle.readState().layout?.orientation === 'square';
     const tiles = this.store.getTiles(scopeKey);
     const revealed = this.store.getRevealedSet(scopeKey);
-    const hidden = tiles.filter((t) => !revealed[t.id]).length;
     const fogOn = this.store.isFogEnabled(scopeKey);
     const savedPrefs = this.store.getPreferences();
+    const bareGround = this.store.isBareGroundFogged(scopeKey);
+    const ground = bareGround ? this.groundCells(scopeKey) : [];
+    const anyHidden = tiles.some((t) => !revealed[t.id]) || ground.some((cell) => !revealed[axialKey(cell)]);
 
     const row = this.popoverEl.createDiv({ cls: 'aht-fog-actions' });
     const power = row.createEl('button', {
@@ -720,13 +774,20 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     power.toggleClass('is-on', fogOn);
     power.addEventListener('click', () => this.store.setFogEnabled(scopeKey, !fogOn));
     const reveal = row.createEl('button', { cls: 'aht-preset-btn', text: 'Reveal all', attr: { type: 'button' } });
-    reveal.disabled = !fogOn || hidden === 0;
-    reveal.addEventListener('click', () => this.store.revealAll(scopeKey));
+    reveal.disabled = !fogOn || !anyHidden;
+    reveal.addEventListener('click', () => this.store.revealAll(scopeKey, ground));
     const hide = row.createEl('button', { cls: 'aht-preset-btn', text: 'Hide all', attr: { type: 'button' } });
     hide.disabled = !fogOn || Object.keys(revealed).length === 0;
     hide.addEventListener('click', () => this.store.hideAll(scopeKey));
 
     this.popoverEl.append(
+      this.makeToggleRow(
+        'Cover ground with no tile',
+        'Fog the whole map, not just your tiles',
+        bareGround,
+        (next) => this.store.setBareGroundFogged(scopeKey, next),
+        !fogOn,
+      ),
       this.makeToggleRow(
         'See through in GM view',
         'Show clouds at 50% opacity for you',
@@ -756,6 +817,7 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     row.role = 'switch';
     row.className = `aht-toggle-row${disabled ? ' is-disabled' : ''}`;
     row.setAttribute('aria-checked', String(checked));
+    row.setAttribute('data-aht', title);
     row.disabled = disabled;
 
     const text = createSpan();
@@ -779,18 +841,39 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     return row;
   }
 
-  /** Puts the chosen tile on every cell that has none. Returns how many it placed. */
-  private fillMap(): number {
+  /** The cells of the map that no tile covers. */
+  private groundCells(scopeKey: string): readonly AxialCoord[] {
+    const { layout } = this.handle.readState();
+    const rect = this.handle.getMapRect();
+    if (!layout) return [];
+    const { store } = this;
+    return [
+      ...(rect ? cellsCoveringMapRect(layout, rect) : []),
+      ...store.getPaths(scopeKey, 'road'),
+      ...store.getPaths(scopeKey, 'river'),
+    ].filter((cell) => !store.isCellCovered(scopeKey, axialKey(cell), layout.orientation));
+  }
+
+  /** Puts the chosen tile on every cell that has none. Returns what to say about it. */
+  private fillMap(): string {
     const { layout } = this.handle.readState();
     const rect = this.handle.getMapRect();
     const scopeKey = this.currentScopeKey();
     const { imagePath, scale } = this.prefs;
-    if (!scopeKey || !layout || !rect || !imagePath) return 0;
-    const cells = footprintAnchorsInMapRect(layout, rect, DEFAULT_TILE_SPAN);
-    return this.store.fillEmptyCells(scopeKey, cells, { imagePath, scale }, layout.orientation);
+    if (!scopeKey || !layout || !imagePath) return '';
+    if (!rect) return 'This scene has no map image, so there is no edge to fill up to.';
+    const empty = hexesInMapRect(layout, rect, MAX_MAP_CELLS)
+      .filter((cell) => !this.store.isCellCovered(scopeKey, axialKey(cell), layout.orientation));
+    if (empty.length === 0) return 'Every cell already has a tile.';
+    const added = this.store.fillEmptyCells(scopeKey, empty, { imagePath, scale }, layout.orientation);
+    if (added === empty.length) return 'Map filled. Undo puts it back.';
+    const limit = `A scene can hold ${MAX_HEX_TILES.toLocaleString()} tiles`;
+    return added === 0
+      ? `${limit}, and this one is full.`
+      : `${limit}: ${added.toLocaleString()} placed, ${(empty.length - added).toLocaleString()} cells still empty.`;
   }
 
-  private addBarButton(icon: string, label: string, hint: string, onClick: () => void): HTMLButtonElement {
+  private addBarButton(icon: string, label: string, hint: () => string, onClick: () => void): HTMLButtonElement {
     const btn = this.barEl.createEl('button', { cls: 'aht-btn', attr: { type: 'button', 'aria-label': label } });
     setIcon(btn, icon);
     this.attachTooltip(btn, label, hint);
@@ -803,9 +886,9 @@ export class HexTileToolbar implements ControllerStateSource, OverlayToolbar {
     this.setNote('');
     this.resizeObserver.disconnect();
     this.root.ownerDocument.removeEventListener('pointerdown', this.onDocPointerDown);
-    window.removeEventListener('pointermove', this.onWinPointerMove);
-    window.removeEventListener('pointerup', this.onWinPointerUp);
-    window.removeEventListener('pointercancel', this.onWinPointerUp);
+    this.handle.win.removeEventListener('pointermove', this.onWinPointerMove);
+    this.handle.win.removeEventListener('pointerup', this.onWinPointerUp);
+    this.handle.win.removeEventListener('pointercancel', this.onWinPointerUp);
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
     this.stateListeners.clear();

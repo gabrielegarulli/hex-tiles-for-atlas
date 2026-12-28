@@ -1317,6 +1317,7 @@ describe('changing one tile', () => {
     const store = new HexTileStore(null, vi.fn());
     store.setTiles(scope, [paint(0, 0), paint(3, 0)], 'square');
     store.setFogEnabled(scope, true);
+    store.setBareGroundFogged(scope, false);
     store.revealHexes(scope, [{ q: 0, r: 0 }]);
     const base = store.snapshot(scope);
     store.transformTileLive(scope, base, { q: 0, r: 0 }, { q: 1, r: 1, span: 1 }, 'square');

@@ -4,9 +4,12 @@ import {
   clampSpan,
   hexLine,
   hexNeighbors,
+  isCellInMapRect,
+  MAX_HEX_TILES,
   pixelToAxial,
   resizeTileToPoint,
   ringNeighbors,
+  strokeCells,
   tileFootprintCells,
   tilesOverlap,
   type ResizeCorner,
@@ -23,6 +26,8 @@ export interface ControllerStateSource {
   setCursor(cursor: string): void;
   /** Newly painted tiles take this size from now on. */
   setBrushSpan(span: number): void;
+  /** Says something above the bar until the next action. */
+  showNote(note: string): void;
 }
 
 /** The selected tile: its handles, and the panel beside it. */
@@ -52,6 +57,7 @@ function resizeCursor(corner: ResizeCorner): string {
 
 type DragOperation =
   | 'paint'
+  | 'fill'
   | 'road'
   | 'river'
   | 'erase'
@@ -66,9 +72,9 @@ function hoverForOperation(op: DragOperation): HoverKind {
 }
 
 /**
- * Window-level capture pointer controller for selecting, moving, resizing, painting,
+ * Window-level capture pointer controller for selecting, moving, resizing, painting, filling,
  * drawing roads/rivers, erasing, revealing, and hiding hex tiles.
- * Listening on `window` in capture phase intercepts left-click drags before PIXI's EventSystem
+ * Listening on the window in capture phase intercepts left-click drags before PIXI's EventSystem
  * on `canvas`, preventing Atlas's marquee selection box while keeping right-drag panning and
  * wheel zooming intact.
  */
@@ -79,13 +85,17 @@ export class HexTileController {
   private dragScopeKey: string | null = null;
   private dragBefore: ScopeSnapshot | null = null;
   private dragStartHex: AxialCoord | null = null;
-  private lastPathHex: AxialCoord | null = null;
+  /** The cell the pointer was last on: a fast drag skips cells, which are filled in from here. */
+  private lastHex: AxialCoord | null = null;
   private pathMoved = false;
   private tileDrag: TileDrag | null = null;
   private readonly dragPlacedFootprints: Array<{ q: number; r: number; span: number }> = [];
   private readonly visited = new Set<string>();
   private rightDownPos: { x: number; y: number } | null = null;
   private suppressNextContextMenu = false;
+
+  /** The view's own window: in a popout, the main window never hears of the pointer. */
+  private readonly win: Window;
 
   private readonly onPointerDown = (e: PointerEvent): void => this.handlePointerDown(e);
   private readonly onMouseDown = (e: MouseEvent): void => this.handleMouseDown(e);
@@ -108,12 +118,13 @@ export class HexTileController {
     private readonly state: ControllerStateSource,
     private readonly selection: TileSelection,
   ) {
-    window.addEventListener('pointerdown', this.onPointerDown, { capture: true });
-    window.addEventListener('mousedown', this.onMouseDown, { capture: true });
-    window.addEventListener('pointermove', this.onPointerMove, { capture: true });
-    window.addEventListener('pointerup', this.onPointerUp, { capture: true });
-    window.addEventListener('pointercancel', this.onPointerUp, { capture: true });
-    window.addEventListener('contextmenu', this.onContextMenu, { capture: true });
+    this.win = handle.win;
+    this.win.addEventListener('pointerdown', this.onPointerDown, { capture: true });
+    this.win.addEventListener('mousedown', this.onMouseDown, { capture: true });
+    this.win.addEventListener('pointermove', this.onPointerMove, { capture: true });
+    this.win.addEventListener('pointerup', this.onPointerUp, { capture: true });
+    this.win.addEventListener('pointercancel', this.onPointerUp, { capture: true });
+    this.win.addEventListener('contextmenu', this.onContextMenu, { capture: true });
     handle.canvas.addEventListener('pointerleave', this.onPointerLeave);
   }
 
@@ -128,6 +139,7 @@ export class HexTileController {
     if (mode === 'road') return altKey ? 'erase-road' : 'road';
     if (mode === 'river') return altKey ? 'erase-river' : 'river';
     if (mode === 'erase' || altKey) return 'erase';
+    if (mode === 'fill') return 'fill';
     return 'paint';
   }
 
@@ -140,7 +152,7 @@ export class HexTileController {
     if (op === 'paint') {
       return { anchor: rawHex, span: clampSpan(this.state.getPrefs().span) };
     }
-    if (op === 'erase' || op === 'reveal' || op === 'hide') {
+    if (op === 'fill' || op === 'erase' || op === 'reveal' || op === 'hide') {
       const hit = this.store.findTileAtCell(scopeKey, rawHex, orientation);
       if (hit && (hit.span ?? 1) > 1) {
         return { anchor: { q: hit.q, r: hit.r }, span: hit.span ?? 1 };
@@ -166,8 +178,8 @@ export class HexTileController {
     const snap = this.handle.readState();
     if (!snap.mapPath || !snap.layout || snap.isPlayerView || !snap.isGMView) return;
 
-    // Stationary right-click erases (only the active road/river layer in path mode, or re-hides in reveal mode);
-    // right-drag still pans Atlas normally.
+    // A right-click without a drag erases, or covers with fog: see `actOnRightClick`.
+    // Right-drag still pans Atlas normally.
     if (e.button === 2) {
       this.rightDownPos = { x: e.clientX, y: e.clientY };
       return;
@@ -193,11 +205,15 @@ export class HexTileController {
     }
 
     const op = this.resolveOperation(e.altKey);
-    if (op === 'paint' && !prefs.imagePath) return;
+    if ((op === 'paint' || op === 'fill') && !prefs.imagePath) return;
     if ((op === 'reveal' || op === 'hide') && !this.store.isFogEnabled(scopeKey)) return;
 
     this.takePress(e);
     this.selection.select(null);
+    if (op === 'fill') {
+      this.fillFrom(scopeKey, snap.layout, pixelToAxial(snap.layout, this.worldPoint(e)));
+      return;
+    }
 
     this.dragging = true;
     this.dragOp = op;
@@ -209,15 +225,13 @@ export class HexTileController {
     this.handle.viewport.plugins?.pause('drag');
 
     const hex = pixelToAxial(snap.layout, this.worldPoint(e));
+    this.pathMoved = false;
+    this.lastHex = hex;
     if (op === 'road' || op === 'river') {
       this.dragStartHex = hex;
-      this.lastPathHex = hex;
-      this.pathMoved = false;
     } else {
       this.dragStartHex = null;
-      this.lastPathHex = null;
-      this.pathMoved = false;
-      this.applyHex(hex);
+      this.applyCells([hex]);
     }
     const hover = this.resolveHoverTarget(scopeKey, hex, op, snap.layout.orientation);
     this.layer.setHover(hover.anchor, hoverForOperation(op), hover.span);
@@ -367,8 +381,63 @@ export class HexTileController {
       if (this.dragOp === 'road' || this.dragOp === 'river') {
         this.extendPathTo(this.dragOp, hex);
       } else {
-        this.applyHex(hex);
+        this.applyCells(this.lastHex ? strokeCells(this.lastHex, hex, this.dragOrientation) : [hex]);
+        this.lastHex = hex;
       }
+    }
+  }
+
+  /** The Fill tool: swaps the patch of like tiles under the pointer, or fills the gap there. */
+  private fillFrom(scopeKey: string, layout: HexLayout, cell: AxialCoord): void {
+    const { imagePath, scale } = this.state.getPrefs();
+    if (!imagePath) return;
+    const tile = this.store.findTileAtCell(scopeKey, cell, layout.orientation);
+    if (tile) {
+      const swapped = this.store.replacePatch(scopeKey, cell, imagePath, layout.orientation);
+      this.state.showNote(swapped > 0
+        ? `Changed ${swapped} ${swapped === 1 ? 'tile' : 'tiles'}. Undo puts ${swapped === 1 ? 'it' : 'them'} back.`
+        : 'These tiles already have that image.');
+      return;
+    }
+    const rect = this.handle.getMapRect();
+    if (!rect) {
+      this.state.showNote('This scene has no map image, so there is no edge to fill up to.');
+      return;
+    }
+    if (!isCellInMapRect(layout, rect, cell)) {
+      this.state.showNote('That cell is off the map.');
+      return;
+    }
+    const added = this.store.fillGap(
+      scopeKey,
+      cell,
+      (c) => isCellInMapRect(layout, rect, c),
+      { imagePath, scale },
+      layout.orientation,
+    );
+    const full = this.store.getTiles(scopeKey).length >= MAX_HEX_TILES;
+    this.state.showNote(full
+      ? `Placed ${added} ${added === 1 ? 'tile' : 'tiles'}. A scene can hold ${MAX_HEX_TILES.toLocaleString()}.`
+      : `Filled ${added} ${added === 1 ? 'cell' : 'cells'}. Undo empties ${added === 1 ? 'it' : 'them'} again.`);
+  }
+
+  /** What a right-click does with the tool in use. False leaves the click to Atlas VTT's own menu. */
+  private actOnRightClick(scopeKey: string, orientation: GridOrientation, hex: AxialCoord): boolean {
+    const { mode } = this.state.getPrefs();
+    switch (mode) {
+      case 'select':
+        return false;
+      case 'reveal':
+        if (!this.store.isFogEnabled(scopeKey)) return false;
+        this.store.hideHexes(scopeKey, this.fogCells(scopeKey, hex, orientation));
+        return true;
+      case 'road':
+      case 'river':
+        this.store.removePaths(scopeKey, mode, [hex], orientation);
+        return true;
+      default:
+        this.store.removeTiles(scopeKey, [hex], orientation);
+        return true;
     }
   }
 
@@ -381,19 +450,10 @@ export class HexTileController {
         if (snap.mapPath && snap.layout && !snap.isPlayerView && snap.isGMView) {
           const scopeKey = sceneLevelKey(snap.mapPath, snap.viewedLevel);
           const hex = pixelToAxial(snap.layout, this.worldPoint(e));
-          const mode = this.state.getPrefs().mode;
-          if (mode === 'reveal') {
-            if (this.store.isFogEnabled(scopeKey)) {
-              const hit = this.store.findTileAtCell(scopeKey, hex, snap.layout.orientation);
-              this.store.hideHexes(scopeKey, [hit ? { q: hit.q, r: hit.r } : hex]);
-            }
-          } else if (mode === 'road' || mode === 'river') {
-            this.store.removePaths(scopeKey, mode, [hex], snap.layout.orientation);
-          } else {
-            this.store.removeTiles(scopeKey, [hex], snap.layout.orientation);
+          if (this.actOnRightClick(scopeKey, snap.layout.orientation, hex)) {
+            this.suppressNextContextMenu = true;
+            window.setTimeout(() => { this.suppressNextContextMenu = false; }, 100);
           }
-          this.suppressNextContextMenu = true;
-          window.setTimeout(() => { this.suppressNextContextMenu = false; }, 100);
         }
       }
     }
@@ -409,13 +469,13 @@ export class HexTileController {
   }
 
   private extendPathTo(kind: PathKind, hex: AxialCoord): void {
-    if (!this.dragScopeKey || !this.lastPathHex) return;
-    if (hex.q === this.lastPathHex.q && hex.r === this.lastPathHex.r) return;
-    const steps = hexLine(this.lastPathHex, hex, this.dragOrientation);
+    if (!this.dragScopeKey || !this.lastHex) return;
+    if (hex.q === this.lastHex.q && hex.r === this.lastHex.r) return;
+    const steps = hexLine(this.lastHex, hex, this.dragOrientation);
     for (let i = 0; i < steps.length - 1; i++) {
       this.store.connectPathEdgeLive(this.dragScopeKey, kind, steps[i]!, steps[i + 1]!, this.dragOrientation);
     }
-    this.lastPathHex = hex;
+    this.lastHex = hex;
     this.pathMoved = true;
   }
 
@@ -435,77 +495,80 @@ export class HexTileController {
     }
   }
 
-  private applyHex(hex: AxialCoord): void {
-    if (!this.dragScopeKey) return;
+  /** Applies the brush to the cells of a stroke it hasn't been on yet, in one go. */
+  private applyCells(cells: readonly AxialCoord[]): void {
+    const scopeKey = this.dragScopeKey;
+    if (!scopeKey) return;
+    const orientation = this.dragOrientation;
+    const fresh = cells.filter((cell) => !this.visited.has(axialKey(cell)));
+    if (fresh.length === 0) return;
 
     if (this.dragOp === 'paint') {
-      const prefs = this.state.getPrefs();
-      if (!prefs.imagePath) return;
-      const span = clampSpan(prefs.span);
-      const key = axialKey(hex);
-      if (this.visited.has(key)) return;
-      if (
-        span > 1
-        && this.dragPlacedFootprints.some((placed) =>
-          tilesOverlap(placed, { q: hex.q, r: hex.r, span }, this.dragOrientation))
-      ) {
-        return;
-      }
-      this.visited.add(key);
-      this.dragPlacedFootprints.push({ q: hex.q, r: hex.r, span });
-      this.store.setTilesLive(
-        this.dragScopeKey,
-        [{ q: hex.q, r: hex.r, imagePath: prefs.imagePath, scale: prefs.scale, span }],
-        this.dragOrientation,
-      );
+      this.paintCells(scopeKey, fresh, orientation);
       return;
     }
+    for (const cell of fresh) this.visited.add(axialKey(cell));
+    switch (this.dragOp) {
+      case 'erase':
+        this.store.removeTilesLive(scopeKey, fresh, orientation);
+        break;
+      case 'erase-road':
+        this.store.removePathsLive(scopeKey, 'road', fresh, orientation);
+        break;
+      case 'erase-river':
+        this.store.removePathsLive(scopeKey, 'river', fresh, orientation);
+        break;
+      case 'reveal':
+        this.store.revealHexesLive(scopeKey, this.cellsToReveal(scopeKey, fresh, orientation));
+        break;
+      case 'hide':
+        this.store.hideHexesLive(scopeKey, fresh.flatMap((cell) => this.fogCells(scopeKey, cell, orientation)));
+        break;
+    }
+  }
 
-    const key = axialKey(hex);
-    if (this.visited.has(key)) return;
-    this.visited.add(key);
+  private paintCells(scopeKey: string, cells: readonly AxialCoord[], orientation: GridOrientation): void {
+    const { imagePath, scale, span: brush } = this.state.getPrefs();
+    if (!imagePath) return;
+    const span = clampSpan(brush);
+    const placed: AxialCoord[] = [];
+    for (const { q, r } of cells) {
+      if (span > 1 && this.dragPlacedFootprints.some((other) => tilesOverlap(other, { q, r, span }, orientation))) {
+        continue;
+      }
+      this.visited.add(axialKey({ q, r }));
+      this.dragPlacedFootprints.push({ q, r, span });
+      placed.push({ q, r });
+    }
+    if (placed.length === 0) return;
+    this.store.setTilesLive(scopeKey, placed.map(({ q, r }) => ({ q, r, imagePath, scale, span })), orientation);
+  }
 
-    if (this.dragOp === 'erase') {
-      this.store.removeTilesLive(this.dragScopeKey, [hex], this.dragOrientation);
-      return;
-    }
-    if (this.dragOp === 'erase-road') {
-      this.store.removePathsLive(this.dragScopeKey, 'road', [hex], this.dragOrientation);
-      return;
-    }
-    if (this.dragOp === 'erase-river') {
-      this.store.removePathsLive(this.dragScopeKey, 'river', [hex], this.dragOrientation);
-      return;
-    }
-    if (this.dragOp === 'reveal') {
-      const hit = this.store.findTileAtCell(this.dragScopeKey, hex, this.dragOrientation);
-      const primary = hit ? { q: hit.q, r: hit.r } : hex;
-      if (!this.store.getPreferences().revealRing) {
-        this.store.revealHexesLive(this.dragScopeKey, [primary]);
-        return;
+  /** The cells whose fog goes with `cell`. A tile's fog is on its anchor, and on the ground under it. */
+  private fogCells(scopeKey: string, cell: AxialCoord, orientation: GridOrientation): AxialCoord[] {
+    const tile = this.store.findTileAtCell(scopeKey, cell, orientation);
+    if (!tile) return [cell];
+    const anchor = { q: tile.q, r: tile.r };
+    return this.store.isBareGroundFogged(scopeKey)
+      ? [anchor, ...tileFootprintCells(tile, tile.span ?? 1, orientation)]
+      : [anchor];
+  }
+
+  private cellsToReveal(scopeKey: string, cells: readonly AxialCoord[], orientation: GridOrientation): AxialCoord[] {
+    const ring = this.store.getPreferences().revealRing === true;
+    const found = new Map<string, AxialCoord>();
+    for (const cell of cells) {
+      const reached = [cell];
+      if (ring) {
+        const tile = this.store.findTileAtCell(scopeKey, cell, orientation);
+        const covered = tile ? tileFootprintCells(tile, tile.span ?? 1, orientation) : [cell];
+        reached.push(...covered.flatMap((c) => ringNeighbors(c, orientation)));
       }
-      const seen = new Set<string>([axialKey(primary)]);
-      const targets: AxialCoord[] = [primary];
-      const baseCells = hit && (hit.span ?? 1) > 1
-        ? tileFootprintCells(hit, hit.span ?? 1, this.dragOrientation)
-        : [hex];
-      for (const cell of baseCells) {
-        for (const neighbor of ringNeighbors(cell, this.dragOrientation)) {
-          const neighborTile = this.store.findTileAtCell(this.dragScopeKey, neighbor, this.dragOrientation);
-          const resolved = neighborTile ? { q: neighborTile.q, r: neighborTile.r } : neighbor;
-          const rk = axialKey(resolved);
-          if (seen.has(rk)) continue;
-          seen.add(rk);
-          targets.push(resolved);
-        }
+      for (const near of reached) {
+        for (const target of this.fogCells(scopeKey, near, orientation)) found.set(axialKey(target), target);
       }
-      this.store.revealHexesLive(this.dragScopeKey, targets);
-      return;
     }
-    if (this.dragOp === 'hide') {
-      const hit = this.store.findTileAtCell(this.dragScopeKey, hex, this.dragOrientation);
-      this.store.hideHexesLive(this.dragScopeKey, [hit ? { q: hit.q, r: hit.r } : hex]);
-    }
+    return [...found.values()];
   }
 
   private finishDrag(): void {
@@ -520,7 +583,7 @@ export class HexTileController {
     this.dragScopeKey = null;
     this.dragBefore = null;
     this.dragStartHex = null;
-    this.lastPathHex = null;
+    this.lastHex = null;
     this.pathMoved = false;
     this.dragPlacedFootprints.length = 0;
     this.visited.clear();
@@ -540,12 +603,12 @@ export class HexTileController {
     if (this.dragging) this.finishDrag();
     this.finishTileDrag();
     this.layer.setHover(null);
-    window.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
-    window.removeEventListener('mousedown', this.onMouseDown, { capture: true });
-    window.removeEventListener('pointermove', this.onPointerMove, { capture: true });
-    window.removeEventListener('pointerup', this.onPointerUp, { capture: true });
-    window.removeEventListener('pointercancel', this.onPointerUp, { capture: true });
-    window.removeEventListener('contextmenu', this.onContextMenu, { capture: true });
+    this.win.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
+    this.win.removeEventListener('mousedown', this.onMouseDown, { capture: true });
+    this.win.removeEventListener('pointermove', this.onPointerMove, { capture: true });
+    this.win.removeEventListener('pointerup', this.onPointerUp, { capture: true });
+    this.win.removeEventListener('pointercancel', this.onPointerUp, { capture: true });
+    this.win.removeEventListener('contextmenu', this.onContextMenu, { capture: true });
     this.handle.canvas.removeEventListener('pointerleave', this.onPointerLeave);
   }
 }
