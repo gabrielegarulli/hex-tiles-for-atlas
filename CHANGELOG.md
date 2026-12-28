@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 - 2026-12-28
+
+### Updates in Atlas VTT
+
+Hex Tiles for Atlas now shows up in Atlas VTT's updates window. Run **Atlas VTT: View updates** to read what changed in each release, and Atlas VTT tells you when a newer version is out.
+
+- This needs **Atlas VTT 0.25 or later**. On an older Atlas VTT, everything else works as before.
+- Atlas VTT looks for new versions on GitHub, unless you turn its update checks off. The plugin itself still makes no network requests.
+
+Nothing changes on your maps. Still requires Obsidian 1.13.0 or later, desktop only.
+
 ## 0.5.0 - 2026-12-28
 
 ### Fill a patch or a gap
