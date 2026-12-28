@@ -181,6 +181,9 @@ roads and rivers.
   own `data.json`, inside `.obsidian/plugins/hex-tiles-for-atlas/`. It does not
   change your scene files.
 - It makes no network requests.
+- With Atlas VTT 0.25 or later, it lists itself in Atlas VTT's updates window
+  (**Atlas VTT: View updates**). Atlas VTT then checks this repository on GitHub
+  for a newer version, unless you turn its update checks off.
 
 ## Contributing
 
